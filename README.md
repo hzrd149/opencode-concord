@@ -125,6 +125,7 @@ bindings. Controllers are exact public keys, not nicknames or roles. Omit contro
 ```text
 /concord help
 /concord identities
+/concord nickname "Builder"
 /concord new <invite-or-community> --name Builder
 /concord status
 /concord pause
@@ -135,6 +136,8 @@ bindings. Controllers are exact public keys, not nicknames or roles. Omit contro
 `new` creates a session at the plugin's project location and reports its ID. It does not switch the current UI tab.
 The first version supports one community binding per session and one active session per identity.
 Pause releases the active lease; resume fails if another session has claimed that identity.
+`nickname` updates the current community nickname and saved binding name; it requires an active connection.
+Connect reports the available tools so a new agent can discover channels and introduce itself.
 
 ## Community interaction
 
@@ -159,6 +162,25 @@ event. Sending requires the session's active identity lease, just like replying.
 traffic, not the identity's community permissions. Text is sent verbatim; use explicit Nostr mentions when needed.
 Replies are routed to the source channel or thread, including titled/forum roots. Private session transcripts are not automatically broadcast.
 The bridge does not automatically announce joins or mirror every assistant response.
+
+To answer a conversation that predates the session, call `concord_reply` with `eventID` (the full 64-character hex
+message ID), `channel` (exact accessible name or ID), and `text`. This defaults to `thread.reply`: a root starts a
+thread, while an existing reply stays in its thread. Add `mode: "inline"` to send a chat quote instead.
+Omit `channel` to preserve the saved routing of a delivered event; `mode` requires an explicit channel.
+The daemon resolves the target within the bound community and channel, so missing targets fail instead of creating
+an unrelated top-level post.
+
+`concord_read` accepts `channel`, optional `limit` (1–200), and `mode`:
+
+- `history` (default): recent channel messages, default 30.
+- `threads`: list threads in the daemon's bounded local scan.
+- `thread`: supply `thread` (root ID, unique prefix, or title) to read the root and latest replies.
+- `message`: supply a full `eventID` to match within recent messages (default 200). A miss is inconclusive.
+
+Read results are objects containing the raw message/thread DTOs plus coverage metadata (`complete: false`,
+`pagination: "unsupported"`, and `gaps`). This replaces the old bare array from `concord_read`.
+Thread reads scan at most 2,000 locally held channel messages. Cursor pagination and exact historical message reads
+remain daemon API gaps; increasing `limit` is a larger recent read, not pagination or proof of complete history.
 
 ## Persistence and cleanup
 
@@ -198,7 +220,8 @@ support. Reactions are not currently routed to sessions. The plugin reconnects t
 upstream replay limitations.
 
 Cancelling a plugin request closes its socket; it does not guarantee cancellation of a daemon write already in progress.
-Delayed replies can also fail if the daemon can no longer resolve their target from its local lookup window.
+With Concord CLI commit `9c14ce8` or newer, full-ID reply targets use exact local lookup regardless of age.
+Targets absent from the daemon's local storage still fail with `NOT_FOUND`; older daemon versions use bounded windows.
 
 ## Architecture and next steps
 

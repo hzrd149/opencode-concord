@@ -40,6 +40,9 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         "nickname.set": {},
         "message.send": { id: "sent" },
         "thread.reply": { id: "sent-thread" },
+        "message.list": [{ id: eventID, content: "Local context" }],
+        "thread.list": [{ id: eventID, subject: "Existing topic" }],
+        "thread.show": { root: { id: eventID }, replies: [] },
       };
       if (request.method === "watch") {
         watchSocket = socket;
@@ -111,6 +114,8 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     expect(calls).toHaveLength(0);
     await invoke('connect Team --identity builder --name "Builder" --channel general');
     await watched.promise;
+    expect(notices.at(-1)).toContain("concord_channels");
+    expect(notices.at(-1)).toContain("concord_send");
     expect(data.get("binding/ses_test").dataDir).toBe(dir);
     expect(data.get("binding/ses_test").controllers).toEqual([]);
     expect(data.get("binding/ses_test").channels).toEqual(["channel"]);
@@ -120,6 +125,32 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     const toolContext = { sessionID: "ses_test", signal: new AbortController().signal };
     const listed = await tools.get("concord_channels").execute({}, toolContext);
     expect(JSON.parse(listed.content).map((channel: { id: string }) => channel.id)).toEqual(["channel"]);
+    const history = JSON.parse(
+      (await tools.get("concord_read").execute({ channel: "general", limit: 100 }, toolContext)).content,
+    );
+    expect(history.messages[0].content).toBe("Local context");
+    expect(history.pagination).toBe("unsupported");
+    expect(calls.find((call) => call.method === "message.list").params).toEqual({
+      community: "community",
+      channel: "general",
+      limit: 100,
+    });
+    const thread = JSON.parse(
+      (
+        await tools.get("concord_read").execute(
+          {
+            channel: "general",
+            mode: "thread",
+            thread: eventID,
+          },
+          toolContext,
+        )
+      ).content,
+    );
+    expect(thread.root.id).toBe(eventID);
+    await expect(
+      tools.get("concord_read").execute({ channel: "general", mode: "thread" }, toolContext),
+    ).rejects.toThrow("Thread must");
     await tools
       .get("concord_send")
       .execute({ channel: "general", text: "A useful update", subject: "Development" }, toolContext);
@@ -133,6 +164,61 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     await expect(
       tools.get("concord_send").execute({ channel: "private", text: "No access" }, toolContext),
     ).rejects.toThrow();
+    const oldID = "d".repeat(64);
+    await expect(tools.get("concord_reply").execute({ eventID: oldID, text: "Old" }, toolContext)).rejects.toThrow(
+      "Supply channel",
+    );
+    await tools
+      .get("concord_reply")
+      .execute({ eventID: oldID, channel: "general", text: "Existing thread" }, toolContext);
+    expect(calls.find((call) => call.method === "thread.reply").params).toEqual({
+      community: "community",
+      channel: "channel",
+      target: oldID,
+      text: "Existing thread",
+      raw: true,
+    });
+    await tools.get("concord_reply").execute(
+      {
+        eventID: oldID,
+        channel: "general",
+        mode: "inline",
+        text: "Existing chat",
+      },
+      toolContext,
+    );
+    expect(calls.find((call) => call.method === "message.send" && call.params.replyTo === oldID).params.text).toBe(
+      "Existing chat",
+    );
+    const writes = () => calls.filter((call) => ["message.send", "thread.reply"].includes(call.method)).length;
+    const before = writes();
+    await expect(
+      tools.get("concord_reply").execute(
+        {
+          eventID: oldID,
+          channel: "private",
+          text: "Denied",
+        },
+        toolContext,
+      ),
+    ).rejects.toThrow("accessible channel");
+    await expect(
+      tools.get("concord_reply").execute(
+        {
+          eventID: oldID,
+          mode: "inline",
+          text: "Missing channel",
+        },
+        toolContext,
+      ),
+    ).rejects.toThrow("requires a channel");
+    expect(writes()).toBe(before);
+    await expect(invoke("nickname Unquoted Name")).rejects.toThrow("nickname");
+    watched = Promise.withResolvers<void>();
+    await invoke('nickname "Builder Two"');
+    await watched.promise;
+    expect(data.get("binding/ses_test").name).toBe("Builder Two");
+    expect(calls.filter((call) => call.method === "nickname.set").at(-1).params.name).toBe("Builder Two");
     const seenID = "c".repeat(64);
     for (const event of [
       { type: "seen", id: seenID, createdAt: Math.floor(Date.now() / 1000) },
@@ -189,6 +275,17 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         .execute({ eventID, text: "Paused reply" }, { sessionID: "ses_test", signal: new AbortController().signal }),
     ).rejects.toThrow("active identity lease");
     await expect(
+      tools.get("concord_reply").execute(
+        {
+          eventID: oldID,
+          channel: "general",
+          text: "Paused explicit reply",
+        },
+        toolContext,
+      ),
+    ).rejects.toThrow("active identity lease");
+    await expect(invoke('nickname "Paused"')).rejects.toThrow("active identity lease");
+    await expect(
       tools.get("concord_send").execute({ channel: "general", text: "Paused" }, toolContext),
     ).rejects.toThrow("active identity lease");
     watched = Promise.withResolvers<void>();
@@ -198,7 +295,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     await tools
       .get("concord_reply")
       .execute({ eventID, text: "Thread reply" }, { sessionID: "ses_test", signal: new AbortController().signal });
-    expect(calls.find((c) => c.method === "thread.reply").params.target).toBe(eventID);
+    expect(calls.filter((c) => c.method === "thread.reply").at(-1).params.target).toBe(eventID);
     await invoke("disconnect");
     expect(data.size).toBe(0);
     expect(calls.some((c) => c.method === "signer.setKey")).toBe(false);

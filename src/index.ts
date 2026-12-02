@@ -6,8 +6,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import { Bridge } from "./bridge.ts";
 import { claimIdentity, provision } from "./backend.ts";
 import { ConcordRpc } from "./rpc.ts";
+import { readConcord, MAX_READ_LIMIT, type ReadRequest } from "./reads.ts";
 import type { Binding } from "./types.ts";
-import { help, identityOptions, parseConnect, type ConnectOptions } from "./commands.ts";
+import { help, identityOptions, parseConnect, validateName, words, type ConnectOptions } from "./commands.ts";
 
 export default Plugin.define({
   id: "concord",
@@ -90,7 +91,10 @@ export default Plugin.define({
         };
         await bridge.save(binding);
         await bridge.start(binding, release);
-        return `Connected ${name} to ${community.id}. Controllers: ${binding.controllers.length}.`;
+        return `Connected ${name} to ${community.id}. Controllers: ${binding.controllers.length}.
+Tools: concord_channels discovers destinations; concord_read reads history or threads (mode/limit); concord_send posts new messages;
+concord_reply replies to delivered events or an existing full event ID with channel (thread by default).
+Use /concord nickname "Agent name" to change your community nickname.`;
       } catch (error) {
         await release();
         throw error;
@@ -134,6 +138,12 @@ export default Plugin.define({
                 if (action === "new") await ctx.session.remove({ sessionID: target });
                 throw error;
               }
+            } else if (action === "nickname") {
+              const args = words(argument);
+              if (args.length !== 1) throw new Error('Use /concord nickname "Agent name".');
+              validateName(args[0]);
+              await bridge.nickname(sessionID, args[0], shutdown.signal);
+              result = `Community nickname set to ${args[0]}.`;
             } else if (action === "disconnect") {
               if (argument) throw new Error("disconnect takes no arguments.");
               await bridge.disconnect(sessionID);
@@ -216,42 +226,62 @@ export default Plugin.define({
       });
       editor.add({
         name: "concord_reply",
-        description: "Reply to an incoming Concord event in its original channel or thread.",
+        description:
+          "Reply to a delivered event using its saved route, or supply channel with a full event ID to reply to an existing conversation. Explicit channel defaults to a thread reply; mode inline sends a chat quote instead. Never mirror private session history.",
         input: {
           type: "object",
-          properties: { eventID: { type: "string" }, text: { type: "string" } },
+          properties: {
+            eventID: { type: "string" },
+            text: { type: "string" },
+            channel: { type: "string" },
+            mode: { type: "string", enum: ["thread", "inline"] },
+          },
           required: ["eventID", "text"],
           additionalProperties: false,
         },
         execute: async (input, context) => {
-          const { eventID, text } = input as { eventID: string; text: string };
+          const { eventID, text, channel, mode } = input as {
+            eventID: string;
+            text: string;
+            channel?: string;
+            mode?: "thread" | "inline";
+          };
           if (!/^[a-f0-9]{64}$/.test(eventID) || !text.trim())
             throw new Error("A full event ID and nonempty text are required.");
-          const result = await bridge.reply(context.sessionID, eventID, text, context.signal);
+          if (channel !== undefined && !channel.trim()) throw new Error("Channel must be nonempty.");
+          if (mode !== undefined && (!channel || !["thread", "inline"].includes(mode)))
+            throw new Error("Reply mode requires a channel and must be thread or inline.");
+          const result = await bridge.reply(
+            context.sessionID,
+            eventID,
+            text,
+            context.signal,
+            channel === undefined ? undefined : { channel, mode },
+          );
           return { content: JSON.stringify(result) };
         },
       });
       editor.add({
         name: "concord_read",
-        description: "Read recent messages from a channel in this session's bound Concord community.",
+        description:
+          "Read bounded local Concord context: history (default), threads (list), thread (root and replies), or message (ID match in a recent window, NOT exact historical lookup). Limits 1–200. No pagination; coverage gaps are included. Use channel and an event ID from these results with concord_reply to answer existing conversations.",
         input: {
           type: "object",
-          properties: { channel: { type: "string" } },
+          properties: {
+            channel: { type: "string" },
+            mode: { type: "string", enum: ["history", "threads", "thread", "message"] },
+            limit: { type: "integer", minimum: 1, maximum: MAX_READ_LIMIT },
+            thread: { type: "string", description: "Required for thread mode: root ID, unique prefix, or title." },
+            eventID: { type: "string", description: "Required for message mode: full message ID." },
+          },
           required: ["channel"],
           additionalProperties: false,
         },
         execute: async (input, context) => {
           const binding = await bridge.get(context.sessionID);
           if (!binding) throw new Error("Session is not connected.");
-          const result = await new ConcordRpc(binding.dataDir).call(
-            "message.list",
-            {
-              community: binding.community,
-              channel: (input as { channel: string }).channel,
-              limit: 30,
-            },
-            context.signal,
-          );
+          const request = { mode: "history", ...(input as object) } as ReadRequest;
+          const result = await readConcord(binding, request, context.signal);
           return { content: JSON.stringify(result) };
         },
       });

@@ -11,6 +11,8 @@
 - Use `"package": "./dev-loader"` for local development with repo-local daemon data. OpenCode watches the entire
   configured plugin directory despite Git exclusions; loading the root causes heartbeat-triggered reloads. Keep the
   declared plugin ID stable to preserve storage. Local `opencode.json` and identity directories stay Git-excluded.
+- Check sibling consumers too when diagnosing reload loops: a loaded location referencing this repository root
+  can keep heartbeat-triggered reloads active even after this project's config uses `dev-loader`.
 
 ## Boundaries and invariants
 

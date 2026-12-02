@@ -111,6 +111,7 @@ export const help = `Concord commands:
   /concord connect <invite-or-community> [--name "Agent name"] [--identity alias] [--channel general]
   /concord new <invite-or-community> [same options]
   /concord identities
+  /concord nickname "Agent name"
   /concord status
   /concord pause
   /concord resume

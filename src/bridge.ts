@@ -319,7 +319,30 @@ export class Bridge {
     );
   }
 
-  async reply(sessionID: string, eventID: string, text: string, signal?: AbortSignal): Promise<unknown> {
+  async nickname(sessionID: string, name: string, signal?: AbortSignal): Promise<void> {
+    const binding = await this.get(sessionID);
+    if (!binding) throw new Error("This session is not connected to Concord.");
+    const run = this.running.get(sessionID);
+    if (binding.paused || !run || run.abort.signal.aborted)
+      throw new Error("This session does not hold an active identity lease. Resume its Concord connection first.");
+    signal = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
+    await new ConcordRpc(binding.dataDir).call("nickname.set", { community: binding.community, name }, signal);
+    // The watcher owns a mutable binding; stop it before updating persisted metadata.
+    await this.stop(sessionID);
+    const current = await this.get(sessionID);
+    if (!current) return;
+    current.name = name;
+    await this.save(current);
+    if (!current.paused) await this.start(current);
+  }
+
+  async reply(
+    sessionID: string,
+    eventID: string,
+    text: string,
+    signal?: AbortSignal,
+    explicit?: { channel: string; mode?: "thread" | "inline" },
+  ): Promise<unknown> {
     const binding = await this.get(sessionID);
     if (!binding) throw new Error("This session is not connected to Concord.");
     const run = this.running.get(sessionID);
@@ -329,10 +352,28 @@ export class Bridge {
       );
     }
     signal = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
-    const route = (await this.ctx.storage.get(`route/${sessionID}/${eventID}`)) as Route | undefined;
-    if (!route || route.community !== binding.community)
-      throw new Error("No reply route for this event in this session.");
+    let route = (await this.ctx.storage.get(`route/${sessionID}/${eventID}`)) as Route | undefined;
     const rpc = new ConcordRpc(binding.dataDir);
+    if (explicit) {
+      const channels = await rpc.call<{ id: string; name: string; accessible: boolean }[]>(
+        "channel.list",
+        { community: binding.community },
+        signal,
+      );
+      const matches = channels.filter(
+        (entry) => entry.accessible && (entry.id === explicit.channel || entry.name === explicit.channel),
+      );
+      if (matches.length !== 1)
+        throw new Error(`Channel must match exactly one accessible channel: ${explicit.channel}`);
+      route = {
+        community: binding.community,
+        channel: matches[0].id,
+        thread: explicit.mode === "inline" ? null : eventID,
+      };
+    }
+    if (!route || route.community !== binding.community)
+      throw new Error("No reply route for this event. Supply channel to reply to an existing conversation.");
+    signal.throwIfAborted();
     return await sendReply(rpc, route, eventID, text, signal);
   }
 }

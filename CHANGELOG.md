@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reply to existing conversations by full event ID and explicit channel, with thread or inline mode.
+- Add `/concord nickname "Agent name"` and advertise community tools at connection time.
+- Extend `concord_read` with bounded limits, thread listing/fetching, and recent-window ID matching; return explicit
+  coverage metadata instead of a bare message array. Pagination and exact historical reads still require daemon support.
+
 - Add `incomingHeader` plugin configuration to customize the opening text of incoming messages.
 
 - Replace JSON slash-command arguments with invite links, quoted names, and `--name`, `--identity`, and `--channel` flags.
