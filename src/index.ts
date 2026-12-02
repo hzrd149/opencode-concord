@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { Bridge } from "./bridge.ts";
 import { claimIdentity, provision } from "./backend.ts";
-import { ConcordRpc } from "./rpc.ts";
+import { ConcordRpc, RpcError } from "./rpc.ts";
 import { readConcord, MAX_READ_LIMIT, type ReadRequest } from "./reads.ts";
 import type { Binding } from "./types.ts";
 import { help, identityOptions, parseConnect, validateName, words, type ConnectOptions } from "./commands.ts";
@@ -162,12 +162,38 @@ Use /concord nickname "Agent name" to change your community nickname.`;
                 await bridge.save(binding);
                 if (!binding.paused) await bridge.start(binding);
               }
+              let source = "";
+              if (action === "status") {
+                try {
+                  const code = await new ConcordRpc(binding.dataDir).call<{
+                    state: "current" | "stale" | "unknown";
+                    commit?: string;
+                    checkout?: string;
+                    warning?: string;
+                  }>("daemon.source", {}, AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]));
+                  source = [
+                    `Daemon code: ${code.state}`,
+                    code.commit ? `started ${code.commit}` : "",
+                    code.checkout ? `checkout ${code.checkout}` : "",
+                    code.warning ?? "",
+                  ]
+                    .filter(Boolean)
+                    .join(" — ");
+                } catch (error) {
+                  shutdown.signal.throwIfAborted();
+                  source =
+                    error instanceof RpcError && error.code === "UNKNOWN_METHOD"
+                      ? "Daemon code: unknown — daemon predates source checks; run concord daemon restart with this identity's data directory."
+                      : `Daemon code: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
+                }
+              }
               result = [
                 `${binding.name} — ${binding.paused ? "paused" : bridge.active(sessionID) ? "active" : "inactive"}`,
                 `Community: ${binding.community}`,
                 `Channels: ${binding.channels.length ? binding.channels.join(", ") : "all accessible (addressed messages only)"}`,
                 `Controllers: ${binding.controllers.length}`,
                 `Identity data: ${binding.dataDir}`,
+                source,
                 ...(binding.gaps ?? []).map(
                   (gap) =>
                     `Catch-up warning: ${gap.channel} (${gap.reason}); requested since ${gap.since}${gap.oldest === undefined ? "" : `, oldest available ${gap.oldest}`}. Recovery may be incomplete.`,

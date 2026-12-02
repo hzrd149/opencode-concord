@@ -136,6 +136,9 @@ bindings. Controllers are exact public keys, not nicknames or roles. Omit contro
 `new` creates a session at the plugin's project location and reports its ID. It does not switch the current UI tab.
 The first version supports one community binding per session and one active session per identity.
 Pause releases the active lease; resume fails if another session has claimed that identity.
+`status` also queries `daemon.source` (bounded to three seconds) and displays the daemon-owned code state,
+commit information and warning. Older daemons get a restart hint; unavailable checks do not hide connection status.
+Unknown build identity is not treated as stale, and the plugin never restarts a daemon automatically.
 `nickname` updates the current community nickname and saved binding name; it requires an active connection.
 Connect reports the available tools so a new agent can discover channels and introduce itself.
 

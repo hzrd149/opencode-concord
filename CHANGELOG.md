@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show daemon-owned source state and stale-code warnings in `/concord status`, with an older-daemon fallback.
+
 - Use `message.show` for exact full-ID local message reads and preserve daemon response warnings in read coverage.
 
 - Forward explicit inline replies as `message.send { inline: true }` for the daemon's thread-target guard.

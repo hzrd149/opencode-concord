@@ -16,6 +16,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   let watched = Promise.withResolvers<void>();
   let watchSocket: Socket | undefined;
   let stallCommunity = false;
+  let sourceState = "current";
   const stalled = Promise.withResolvers<void>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -26,12 +27,27 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       if (!buffer.includes("\n")) return;
       const request = JSON.parse(buffer.trim());
       calls.push(request);
+      if (request.method === "daemon.source" && sourceState === "legacy") {
+        socket.end(
+          JSON.stringify({
+            id: request.id,
+            error: { message: "Unknown method: daemon.source", data: { code: "UNKNOWN_METHOD" } },
+          }) + "\n",
+        );
+        return;
+      }
       if (stallCommunity && request.method === "community.info") {
         stalled.resolve();
         return;
       }
       const results: Record<string, unknown> = {
         "signer.status": { type: "key" },
+        "daemon.source": {
+          state: sourceState,
+          ...(sourceState === "stale"
+            ? { commit: "a".repeat(40), checkout: "b".repeat(40), warning: "Restart to update code." }
+            : {}),
+        },
         "community.info": { id: "community" },
         "channel.list": [
           { id: "channel", name: "general", accessible: true, view: "chat" },
@@ -121,6 +137,20 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     expect(data.get("binding/ses_test").channels).toEqual(["channel"]);
     await invoke("status");
     expect(notices.at(-1)).toContain("Builder — active");
+    expect(notices.at(-1)).toContain("Daemon code: current");
+    sourceState = "stale";
+    await invoke("status");
+    expect(notices.at(-1)).toContain("Daemon code: stale");
+    expect(notices.at(-1)).toContain("Restart to update code.");
+    sourceState = "unknown";
+    await invoke("status");
+    expect(notices.at(-1)).toContain("Daemon code: unknown");
+    expect(notices.at(-1)).not.toContain("stale");
+    sourceState = "legacy";
+    await invoke("status");
+    expect(notices.at(-1)).toContain("predates source checks");
+    expect(notices.at(-1)).toContain("Builder — active");
+    sourceState = "current";
     await expect(invoke("pause extra")).rejects.toThrow("takes no arguments");
     const toolContext = { sessionID: "ses_test", signal: new AbortController().signal };
     const listed = await tools.get("concord_channels").execute({}, toolContext);
