@@ -13,6 +13,9 @@ export default Plugin.define({
   id: "concord",
   async setup(ctx) {
     const shutdown = new AbortController();
+    const incomingHeader = ctx.options.incomingHeader;
+    if (incomingHeader !== undefined && typeof incomingHeader !== "string")
+      throw new Error("incomingHeader must be a string.");
     const executable = typeof ctx.options.binary === "string" ? ctx.options.binary : "concord";
     const binary = executable.startsWith(".") ? resolve(ctx.location.directory, executable) : executable;
     const root =
@@ -33,7 +36,7 @@ export default Plugin.define({
         return [name, { ...identity, dataDir: identity.dataDir ?? join(root, "named", name) }] as const;
       }),
     );
-    const bridge = new Bridge(ctx, binary);
+    const bridge = new Bridge(ctx, binary, incomingHeader);
     // Command execution is serialized to prevent overlapping connect/disconnect transactions.
     let commands = Promise.resolve();
     const connect = async (sessionID: string, input: ConnectOptions) => {

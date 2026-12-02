@@ -62,6 +62,7 @@ export class Bridge {
   constructor(
     readonly ctx: Context,
     readonly binary: string,
+    readonly incomingHeader?: string,
   ) {}
 
   async get(sessionID: string): Promise<Binding | undefined> {
@@ -265,7 +266,7 @@ export class Bridge {
         {
           sessionID: binding.sessionID,
           id: `msg_${hash}`,
-          text: promptFor(binding, event),
+          text: promptFor(binding, event, this.incomingHeader),
           metadata: { source: "concord", eventID: event.message.id, author: event.message.author },
           delivery: authorized ? "steer" : "queue",
         },

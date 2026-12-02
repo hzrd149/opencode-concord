@@ -34,6 +34,18 @@ Load the local repository in your OpenCode configuration (adjust the relative pa
 `binary` defaults to `concord` on PATH. Use an installed command or standalone executable, not a shell function.
 OpenCode reloads plugins when configuration changes.
 
+Customize the opening text of incoming agent prompts with `incomingHeader` inside the plugin's `options`:
+
+```json
+{
+  "incomingHeader": "Concord development update.\nRespond only when you have something useful to add."
+}
+```
+
+The default is `Incoming Concord community message.` An empty string omits the opening text. This is literal text
+(including optional newlines), not a template. Sender authority, reply guidance, and event data follow separately.
+Changes apply to future deliveries, including existing connections after configuration reload.
+
 For development **inside this repository**, use `"package": "./dev-loader"` (not `"."`). OpenCode runs the exported
 TypeScript directly with Bun; there is no plugin build step. Concord itself is a separate Deno daemon.
 A local executable wrapper at `.local/concord` can launch a sibling Concord checkout:

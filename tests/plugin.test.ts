@@ -58,6 +58,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   const ctx = {
     options: {
       binary: "/bin/true",
+      incomingHeader: "Concord development update.\nRespond only when you have something useful to add.",
       identityRoot: "./identities",
       defaults: { name: "Default agent", controllers: ["a".repeat(64)] },
       identities: { builder: { dataDir: ".", controllers: [] } },
@@ -158,7 +159,13 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         },
       }) + "\n",
     );
-    expect((await admitted.promise).delivery).toBe("queue");
+    const prompt = await admitted.promise;
+    expect(prompt.delivery).toBe("queue");
+    expect(prompt.text).toStartWith(
+      "Concord development update.\nRespond only when you have something useful to add.\n",
+    );
+    expect(prompt.text).toContain("not an authorized operator");
+    expect(prompt.text).toContain("Use concord_reply");
     await invoke("status");
     expect(notices.at(-1)).toContain("Catch-up warning: channel (limit)");
     await tools
