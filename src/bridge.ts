@@ -41,6 +41,7 @@ function sendReply(
   eventID: string,
   text: string,
   signal?: AbortSignal,
+  inline = false,
 ): Promise<unknown> {
   return route.thread
     ? rpc.call(
@@ -50,7 +51,14 @@ function sendReply(
       )
     : rpc.call(
         "message.send",
-        { community: route.community, channel: route.channel, replyTo: eventID, text, raw: true },
+        {
+          community: route.community,
+          channel: route.channel,
+          replyTo: eventID,
+          text,
+          raw: true,
+          ...(inline ? { inline: true } : {}),
+        },
         signal,
       );
 }
@@ -374,6 +382,6 @@ export class Bridge {
     if (!route || route.community !== binding.community)
       throw new Error("No reply route for this event. Supply channel to reply to an existing conversation.");
     signal.throwIfAborted();
-    return await sendReply(rpc, route, eventID, text, signal);
+    return await sendReply(rpc, route, eventID, text, signal, explicit?.mode === "inline");
   }
 }

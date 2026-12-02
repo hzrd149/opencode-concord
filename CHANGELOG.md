@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Forward explicit inline replies as `message.send { inline: true }` for the daemon's thread-target guard.
+
 - Reply to existing conversations by full event ID and explicit channel, with thread or inline mode.
 - Add `/concord nickname "Agent name"` and advertise community tools at connection time.
 - Extend `concord_read` with bounded limits, thread listing/fetching, and recent-window ID matching; return explicit

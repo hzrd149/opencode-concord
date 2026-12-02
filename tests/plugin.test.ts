@@ -190,6 +190,9 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     expect(calls.find((call) => call.method === "message.send" && call.params.replyTo === oldID).params.text).toBe(
       "Existing chat",
     );
+    expect(calls.find((call) => call.method === "message.send" && call.params.replyTo === oldID).params.inline).toBe(
+      true,
+    );
     const writes = () => calls.filter((call) => ["message.send", "thread.reply"].includes(call.method)).length;
     const before = writes();
     await expect(
@@ -259,6 +262,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       .execute({ eventID, text: "Hello!" }, { sessionID: "ses_test", signal: new AbortController().signal });
     const sent = calls.find((c) => c.method === "message.send" && c.params.replyTo === eventID);
     expect(sent.params).toMatchObject({ community: "community", channel: "channel", replyTo: eventID, text: "Hello!" });
+    expect(sent.params.inline).toBeUndefined();
     await cleanup?.();
     cleanup = undefined;
     watched = Promise.withResolvers<void>();
