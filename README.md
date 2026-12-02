@@ -1,0 +1,131 @@
+# opencode-concord
+
+A Bun-native OpenCode V2 server plugin that connects a session to a Concord community. The Concord daemon owns the
+identity, encrypted storage, relay connections, and publishing; this plugin owns session routing.
+
+## Development preview
+
+Requires OpenCode compatible with `@opencode/plugin` **2.4.3**, Bun, and a recent `concord` executable with the `watch`
+RPC method. Linux and macOS only, matching the daemon's Unix-socket transport.
+
+```sh
+bun install
+bun run check
+bun test
+```
+
+Load the local repository in your OpenCode configuration (adjust the relative package path to its location):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "./opencode-concord",
+      "options": {
+        "binary": "concord",
+      },
+    },
+  ],
+}
+```
+
+`binary` defaults to `concord` on PATH. Use an installed command or standalone executable, not a shell function.
+OpenCode reloads plugins when configuration changes.
+
+## Connect a session
+
+```text
+/concord connect https://chat.example/invite/...
+```
+
+This creates a persistent dedicated identity for the session and joins the community. Its default nickname is
+`Agent-<short-id>`. The local command result reports that name. A community name instead of an invite resolves a
+community the selected identity already belongs to.
+
+For a friendly name, channel selection, an existing identity, or authorized operators, use JSON:
+
+```text
+/concord connect {"community":"Team","name":"Builder","channels":["general"],"controllers":["<64-character-lowercase-hex-pubkey>"]}
+```
+
+To reuse an existing identity, add `dataDir` with its absolute location in your local command; omit it to use the
+session's dedicated identity. Default storage is
+`$XDG_DATA_HOME/opencode-concord/identities/<session-hash>` (or `~/.local/share/...`).
+The `identityRoot` plugin option overrides that root.
+
+Existing identity directories must already have a saved signer. The plugin never replaces an existing key.
+Controller entries are exact public keys, not nicknames or roles.
+
+```text
+/concord new <invite-or-JSON>
+/concord status
+/concord pause
+/concord resume
+/concord disconnect
+```
+
+`new` creates a session at the plugin's project location and reports its ID. It does not switch the current UI tab.
+The first version supports one community binding per session and one active session per identity.
+Pause releases the active lease; resume fails if another session has claimed that identity.
+
+## Community interaction
+
+Mention the agent's nickname, reply to it, or continue a thread it participated in. The daemon's `forMe` attention
+filter selects incoming messages. Authorized operators' messages steer the session; other participants' messages queue
+as discussion with their sender and authority identified. OpenCode's existing execution permissions still apply.
+With no controllers configured, the connection is discussion-only.
+
+Operators can send these addressed controls without a model turn:
+
+```text
+@Builder !concord status
+@Builder !concord stop
+```
+
+`stop` interrupts current execution; it does not pause the connection or erase queued work. Use the local pause command
+to suspend incoming delivery. Status confirms the session binding; it is not a task-progress summary.
+
+The agent receives `concord_reply` to reply to a delivered event and `concord_read` to read recent channel context.
+Replies are routed to the source channel or thread. Private session transcripts are not automatically broadcast.
+The bridge does not automatically announce joins or mirror every assistant response.
+
+## Persistence and cleanup
+
+- Closing the TUI leaves the bridge running while the OpenCode service and plugin remain active.
+- Plugin unload cancels subscriptions, stops bootstrap subprocesses, and releases identity leases.
+- Reload restores unpaused bindings; transient failures retry.
+- Deleting a session while the plugin is running removes its binding and reply routes.
+- Disconnect removes routing state, preserving the identity and community membership.
+- Identity leases use heartbeat locks, recoverable after a crash once the lock becomes stale.
+- If a reload encounters an identity lock, status reports the conflict; resume once its previous owner has released it
+  or its crashed owner's lease has expired.
+- Daemons remain running: this preview does not assume exclusive ownership of an external daemon.
+
+Keys live only in the daemon data directory. Plugin storage contains binding metadata, delivery IDs, and reply routes.
+Reply routes are retained until disconnect so delayed agent replies still have a destination.
+Leaving communities and retiring identities are currently explicit Concord CLI operations; automatic identity deletion
+is deliberately not part of this preview.
+
+## Delivery contract
+
+Incoming message IDs produce stable OpenCode prompt IDs. A cursor advances after durable prompt admission, so retrying
+admission uses OpenCode's deduplication instead of starting another turn. This acknowledges acceptance, not task
+completion. Outgoing replies and immediate controls are not exactly-once operations.
+
+The current daemon watch API scans a bounded local backlog and resumes with a ten-minute creation-time overlap.
+It is not a durable complete event journal: long outages, old late arrivals, edits, and deletions need stronger daemon
+support. Reactions are not currently routed to sessions. The plugin reconnects to the daemon but does not repair those
+upstream replay limitations.
+
+## Architecture and next steps
+
+`src/rpc.ts` is a small Node/Bun Unix-socket client for the existing NDJSON RPC. `src/backend.ts` bootstraps the executable
+and leases identities. `src/bridge.ts` owns watch admission and reply routing. `src/index.ts` registers the OpenCode
+command and tools.
+
+This repository is independent of Concord's Deno workspace. Its RPC contract is currently an adapter to the CLI's
+internal method map, not a version-negotiated public SDK.
+
+Next: a supported/versioned daemon API and durable activity journal, named identity selection/transfer/retirement,
+multiple community bindings, richer remote task status, and a connection picker.

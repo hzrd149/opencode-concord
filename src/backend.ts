@@ -1,0 +1,62 @@
+import { mkdir, access } from "node:fs/promises";
+import { join } from "node:path";
+import { lock } from "proper-lockfile";
+import { ConcordRpc } from "./rpc.ts";
+
+/** Bootstrap via an executable; all normal operations use the socket directly. */
+export async function startDaemon(binary: string, dataDir: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const child = Bun.spawn([binary, "--data-dir", dataDir, "daemon", "start"], {
+    stdout: "ignore",
+    stderr: "pipe",
+    env: { ...process.env, CONCORD_NSEC: undefined, CONCORD_HOME: undefined },
+  });
+  const timer = setTimeout(() => child.kill(), 30_000);
+  const abort = () => {
+    child.kill();
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    // Drain stderr without exposing potentially sensitive daemon diagnostics.
+    const drain = new Response(child.stderr).arrayBuffer();
+    const code = await child.exited;
+    await drain;
+    signal?.throwIfAborted();
+    if (code !== 0) throw new Error("Could not start Concord daemon. Check the configured concord executable.");
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+/** A heartbeat lease prevents separate plugin instances from controlling the same identity. */
+export async function claimIdentity(
+  dataDir: string,
+  compromised: (error: Error) => void,
+): Promise<() => Promise<void>> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  return await lock(dataDir, { realpath: true, stale: 30_000, update: 10_000, onCompromised: compromised });
+}
+
+/** Only provision a key in a directory this operation created exclusively. */
+export async function provision(binary: string, dataDir: string): Promise<void> {
+  let fresh = false;
+  try {
+    await mkdir(dataDir, { mode: 0o700 });
+    fresh = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  if (!fresh) {
+    await access(join(dataDir, "signer.json")).catch(() => {
+      throw new Error("Existing identity directory has no saved signer. Configure it with concord before connecting.");
+    });
+  }
+  await startDaemon(binary, dataDir);
+  const rpc = new ConcordRpc(dataDir);
+  const signer = await rpc.call<{ type: string }>("signer.status");
+  if (signer.type === "none") {
+    if (!fresh) throw new Error("Existing identity has no signer; refusing to replace it.");
+    await rpc.call("signer.setKey", { generate: true });
+  }
+}
