@@ -102,24 +102,41 @@ test("thread fetch uses thread.show and reports its bounded channel scan", async
   expect(result.gaps.join(" ")).toContain("2,000");
 });
 
-test("message lookup normalizes a full ID and matches exactly within the bounded window", async () => {
+test("message lookup uses exact daemon lookup and preserves projection warnings", async () => {
+  const warning = "Original text only; edit and reactions outside the recent window are unavailable.";
   const { binding, requests } = await daemon((socket) =>
-    respond(socket, [{ id: message.id.slice(0, 8), content: "Not an exact match" }, message]),
+    socket.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: message, warnings: [warning] }) + "\n"),
   );
   const result = await readConcord(binding, {
     mode: "message",
     channel: "feedback",
     eventID: message.id.toUpperCase(),
   });
-  expect(result).toMatchObject({ mode: "message", message, scanned: 2, limit: 200 });
-  expect(requests).toMatchObject([{ method: "message.list", params: { limit: 200 } }]);
+  expect(result).toMatchObject({ mode: "message", message });
+  expect(result.gaps).toContain(warning);
+  expect(requests).toEqual([
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "message.show",
+      params: { community: binding.community, channel: "feedback", message: message.id },
+    },
+  ]);
 });
 
-test("message miss is explicitly inconclusive, even for an empty history", async () => {
-  const { binding } = await daemon((socket) => respond(socket, []));
-  const result = await readConcord(binding, { mode: "message", channel: "feedback", eventID: message.id });
-  expect(result).toMatchObject({ mode: "message", message: null, scanned: 0, complete: false });
-  expect(result.gaps.join(" ")).toContain("miss does not prove absence");
+test("exact lookup failures propagate without a misleading recent-window fallback", async () => {
+  const { binding, requests } = await daemon((socket) =>
+    socket.end(
+      JSON.stringify({
+        id: 1,
+        error: { message: "Not held locally", data: { code: "NOT_FOUND" } },
+      }) + "\n",
+    ),
+  );
+  await expect(readConcord(binding, { mode: "message", channel: "feedback", eventID: message.id })).rejects.toThrow(
+    "Not held locally",
+  );
+  expect(requests).toHaveLength(1);
 });
 
 test("invalid limits and references fail before opening a socket", async () => {

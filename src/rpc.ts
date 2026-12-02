@@ -24,7 +24,12 @@ export class RpcError extends Error {
 export class ConcordRpc {
   constructor(readonly dataDir: string) {}
 
-  async *stream(method: string, params: object, signal: AbortSignal): AsyncGenerator<unknown> {
+  async *stream(
+    method: string,
+    params: object,
+    signal: AbortSignal,
+    onWarnings?: (warnings: string[]) => void,
+  ): AsyncGenerator<unknown> {
     signal.throwIfAborted();
     const socket = createConnection({ path: socketPath(this.dataDir) });
     socket.setEncoding("utf8");
@@ -87,6 +92,8 @@ export class ConcordRpc {
         } else if (frame.id === 1 && frame.error) {
           throw new RpcError(frame.error.message, frame.error.data?.code ?? "INTERNAL");
         } else if (frame.id === 1 && "result" in frame) {
+          if (Array.isArray(frame.warnings))
+            onWarnings?.(frame.warnings.filter((warning: unknown): warning is string => typeof warning === "string"));
           return frame.result;
         }
       }
@@ -98,9 +105,14 @@ export class ConcordRpc {
     }
   }
 
-  async call<T>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+  async call<T>(
+    method: string,
+    params: object = {},
+    signal?: AbortSignal,
+    onWarnings?: (warnings: string[]) => void,
+  ): Promise<T> {
     const timeout = AbortSignal.timeout(60_000);
-    const stream = this.stream(method, params, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    const stream = this.stream(method, params, signal ? AbortSignal.any([signal, timeout]) : timeout, onWarnings);
     try {
       for (;;) {
         const next = await stream.next();

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `message.show` for exact full-ID local message reads and preserve daemon response warnings in read coverage.
+
 - Forward explicit inline replies as `message.send { inline: true }` for the daemon's thread-target guard.
 
 - Reply to existing conversations by full event ID and explicit channel, with thread or inline mode.

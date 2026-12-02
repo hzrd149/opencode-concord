@@ -20,7 +20,7 @@ export interface ReadCoverage {
   /** No read RPC currently proves that all relay history has been loaded. */
   complete: false;
   pagination: "unsupported";
-  limit: number;
+  limit?: number;
   gaps: string[];
 }
 
@@ -29,14 +29,14 @@ export type ReadResult = ReadCoverage &
     | { mode: "history"; messages: ReadMessage[] }
     | { mode: "threads"; threads: ReadMessage[] }
     | { mode: "thread"; root: ReadMessage; replies: ReadMessage[] }
-    | { mode: "message"; message: ReadMessage | null; scanned: number }
+    | { mode: "message"; message: ReadMessage }
   );
 
 /**
  * Thin, session-bound read adapter. Contract checked against the CLI's rpc/methods.ts
  * and daemon/methods/{channel,thread}.ts: message.list accepts only limit (no cursor),
- * thread.show scans up to 2,000 locally held channel messages, and no message.get exists.
- * A message miss is therefore inconclusive, not a global NOT_FOUND.
+ * thread.show scans up to 2,000 locally held channel messages. message.show resolves
+ * exact local IDs, with warnings when older messages lack projected edits/reactions.
  */
 export async function readConcord(
   binding: Pick<Binding, "dataDir" | "community">,
@@ -64,8 +64,18 @@ export async function readConcord(
       "Reads cover locally held visible messages; loading or older relay history may leave gaps.",
     ],
   };
+  const warnings = (items: string[]) => coverage.gaps.push(...items);
+  if (request.mode === "message") {
+    const message = await rpc.call<ReadMessage>(
+      "message.show",
+      { community: binding.community, channel: request.channel, message: request.eventID.toLowerCase() },
+      signal,
+      warnings,
+    );
+    return { ...coverage, limit: undefined, mode: "message", message };
+  }
   if (request.mode === "threads") {
-    const threads = await rpc.call<ReadMessage[]>("thread.list", params, signal);
+    const threads = await rpc.call<ReadMessage[]>("thread.list", params, signal, warnings);
     return {
       ...coverage,
       mode: "threads",
@@ -81,6 +91,7 @@ export async function readConcord(
       "thread.show",
       { ...params, thread: request.thread },
       signal,
+      warnings,
     );
     return {
       ...coverage,
@@ -92,16 +103,6 @@ export async function readConcord(
       ],
     };
   }
-  const messages = await rpc.call<ReadMessage[]>("message.list", params, signal);
-  if (request.mode === "history") return { ...coverage, mode: "history", messages };
-  return {
-    ...coverage,
-    mode: "message",
-    message: messages.find((message) => message.id === request.eventID.toLowerCase()) ?? null,
-    scanned: messages.length,
-    gaps: [
-      ...coverage.gaps,
-      "The daemon has no exact-message read RPC; lookup matches the full ID only within this bounded recent window. A miss does not prove absence.",
-    ],
-  };
+  const messages = await rpc.call<ReadMessage[]>("message.list", params, signal, warnings);
+  return { ...coverage, mode: "history", messages };
 }

@@ -175,12 +175,14 @@ an unrelated top-level post.
 - `history` (default): recent channel messages, default 30.
 - `threads`: list threads in the daemon's bounded local scan.
 - `thread`: supply `thread` (root ID, unique prefix, or title) to read the root and latest replies.
-- `message`: supply a full `eventID` to match within recent messages (default 200). A miss is inconclusive.
+- `message`: supply a full `eventID` for exact local lookup through `message.show` (CLI `d9c029f` or newer).
+  `limit` does not restrict this lookup. Missing local targets fail; older targets may return original text without
+  edits/reactions, with the daemon's warning preserved in `gaps`.
 
 Read results are objects containing the raw message/thread DTOs plus coverage metadata (`complete: false`,
 `pagination: "unsupported"`, and `gaps`). This replaces the old bare array from `concord_read`.
-Thread reads scan at most 2,000 locally held channel messages. Cursor pagination and exact historical message reads
-remain daemon API gaps; increasing `limit` is a larger recent read, not pagination or proof of complete history.
+Thread reads scan at most 2,000 locally held channel messages. Cursor pagination remains a daemon API gap;
+increasing `limit` is a larger recent read, not pagination or proof of complete history.
 
 ## Persistence and cleanup
 

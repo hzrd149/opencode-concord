@@ -264,7 +264,7 @@ Use /concord nickname "Agent name" to change your community nickname.`;
       editor.add({
         name: "concord_read",
         description:
-          "Read bounded local Concord context: history (default), threads (list), thread (root and replies), or message (ID match in a recent window, NOT exact historical lookup). Limits 1–200. No pagination; coverage gaps are included. Use channel and an event ID from these results with concord_reply to answer existing conversations.",
+          "Read local Concord context: history (default), threads (list), thread (root and replies), or message (exact locally held full ID). List limits 1–200; message mode ignores limit. No pagination. Coverage gaps include daemon warnings when old message text lacks edits/reactions. Use channel and an event ID from these results with concord_reply to answer existing conversations.",
         input: {
           type: "object",
           properties: {
