@@ -10,8 +10,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "bun test",
-    "format": "prettier --write src tests README.md CHANGELOG.md AGENTS.md *.json",
-    "format:check": "prettier --check src tests README.md CHANGELOG.md AGENTS.md *.json"
+    "format": "prettier --write src dev-loader tests README.md CHANGELOG.md AGENTS.md *.json",
+    "format:check": "prettier --check src dev-loader tests README.md CHANGELOG.md AGENTS.md *.json"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3",

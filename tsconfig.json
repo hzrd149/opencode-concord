@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["src", "tests"]
+  "include": ["src", "dev-loader", "tests"]
 }

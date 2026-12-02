@@ -15,6 +15,8 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   const eventID = "b".repeat(64);
   let watched = Promise.withResolvers<void>();
   let watchSocket: Socket | undefined;
+  let stallCommunity = false;
+  const stalled = Promise.withResolvers<void>();
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
@@ -24,10 +26,17 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       if (!buffer.includes("\n")) return;
       const request = JSON.parse(buffer.trim());
       calls.push(request);
+      if (stallCommunity && request.method === "community.info") {
+        stalled.resolve();
+        return;
+      }
       const results: Record<string, unknown> = {
         "signer.status": { type: "key" },
         "community.info": { id: "community" },
-        "channel.list": [{ id: "channel", name: "general", accessible: true }],
+        "channel.list": [
+          { id: "channel", name: "general", accessible: true, view: "chat" },
+          { id: "hidden", name: "private", accessible: false, view: "chat" },
+        ],
         "nickname.set": {},
         "message.send": { id: "sent" },
         "thread.reply": { id: "sent-thread" },
@@ -44,9 +53,15 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   let command: any;
   const tools = new Map<string, any>();
   const admitted = Promise.withResolvers<any>();
+  const notices: string[] = [];
   let cleanup: (() => Promise<void> | void) | void = undefined;
   const ctx = {
-    options: { binary: "/bin/true", identityRoot: dir },
+    options: {
+      binary: "/bin/true",
+      identityRoot: "./identities",
+      defaults: { name: "Default agent", controllers: ["a".repeat(64)] },
+      identities: { builder: { dataDir: ".", controllers: [] } },
+    },
     location: { directory: dir },
     storage: {
       get: async (key: string) => data.get(key),
@@ -71,7 +86,9 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     tool: { transform: async (fn: any) => fn({ add: (value: any) => tools.set(value.name, value) }) },
     session: {
       get: async () => ({ id: "ses_test" }),
-      synthetic: async () => {},
+      synthetic: async ({ text }: { text: string }) => {
+        notices.push(text);
+      },
       prompt: async (prompt: unknown) => {
         admitted.resolve(prompt);
       },
@@ -85,8 +102,42 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   const invoke = (text: string) => command.execute({ sessionID: "ses_test", prompt: { text }, delivery: "queue" });
   try {
     cleanup = await plugin.setup(ctx);
-    await invoke(`connect ${JSON.stringify({ community: "Team", dataDir: dir, name: "Builder" })}`);
+    await invoke("help");
+    expect(notices.at(-1)).toContain("--identity");
+    await invoke("identities");
+    expect(notices.at(-1)).toContain("builder");
+    await expect(invoke("connect Team --identity typo")).rejects.toThrow("Unknown identity");
+    expect(calls).toHaveLength(0);
+    await invoke('connect Team --identity builder --name "Builder" --channel general');
     await watched.promise;
+    expect(data.get("binding/ses_test").dataDir).toBe(dir);
+    expect(data.get("binding/ses_test").controllers).toEqual([]);
+    expect(data.get("binding/ses_test").channels).toEqual(["channel"]);
+    await invoke("status");
+    expect(notices.at(-1)).toContain("Builder — active");
+    await expect(invoke("pause extra")).rejects.toThrow("takes no arguments");
+    const toolContext = { sessionID: "ses_test", signal: new AbortController().signal };
+    const listed = await tools.get("concord_channels").execute({}, toolContext);
+    expect(JSON.parse(listed.content).map((channel: { id: string }) => channel.id)).toEqual(["channel"]);
+    await tools
+      .get("concord_send")
+      .execute({ channel: "general", text: "A useful update", subject: "Development" }, toolContext);
+    expect(calls.find((call) => call.method === "message.send").params).toMatchObject({
+      community: "community",
+      channel: "channel",
+      text: "A useful update",
+      subject: "Development",
+      raw: true,
+    });
+    await expect(
+      tools.get("concord_send").execute({ channel: "private", text: "No access" }, toolContext),
+    ).rejects.toThrow();
+    const seenID = "c".repeat(64);
+    for (const event of [
+      { type: "seen", id: seenID, createdAt: Math.floor(Date.now() / 1000) },
+      { type: "gap", community: "community", channel: "channel", reason: "limit", since: 1, oldest: 2 },
+    ])
+      watchSocket!.write(JSON.stringify({ method: "stream", params: { id: 1, data: event } }) + "\n");
     watchSocket!.write(
       JSON.stringify({
         method: "stream",
@@ -108,10 +159,12 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       }) + "\n",
     );
     expect((await admitted.promise).delivery).toBe("queue");
+    await invoke("status");
+    expect(notices.at(-1)).toContain("Catch-up warning: channel (limit)");
     await tools
       .get("concord_reply")
       .execute({ eventID, text: "Hello!" }, { sessionID: "ses_test", signal: new AbortController().signal });
-    const sent = calls.find((c) => c.method === "message.send");
+    const sent = calls.find((c) => c.method === "message.send" && c.params.replyTo === eventID);
     expect(sent.params).toMatchObject({ community: "community", channel: "channel", replyTo: eventID, text: "Hello!" });
     await cleanup?.();
     cleanup = undefined;
@@ -119,12 +172,17 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     cleanup = await plugin.setup(ctx);
     await watched.promise;
     const watchCalls = calls.filter((c) => c.method === "watch");
-    expect(watchCalls[1].params.skip).toContain(eventID);
+    expect(watchCalls.at(-1).params.skip).toContain(eventID);
+    expect(watchCalls.at(-1).params.skip).toContain(seenID);
+    expect(data.get("binding/ses_test").gaps).toHaveLength(1);
     await invoke("pause");
     await expect(
       tools
         .get("concord_reply")
         .execute({ eventID, text: "Paused reply" }, { sessionID: "ses_test", signal: new AbortController().signal }),
+    ).rejects.toThrow("active identity lease");
+    await expect(
+      tools.get("concord_send").execute({ channel: "general", text: "Paused" }, toolContext),
     ).rejects.toThrow("active identity lease");
     watched = Promise.withResolvers<void>();
     await invoke("resume");
@@ -138,6 +196,18 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     expect(data.size).toBe(0);
     expect(calls.some((c) => c.method === "signer.setKey")).toBe(false);
     expect(calls.some((c) => c.method === "community.leave")).toBe(false);
+    // Unload must cancel a command waiting on the daemon, not wait for its RPC timeout.
+    stallCommunity = true;
+    const connecting = invoke("connect Team --identity builder");
+    const cancelled = connecting.then(
+      () => false,
+      () => true,
+    );
+    await stalled.promise;
+    await cleanup?.();
+    cleanup = undefined;
+    expect(await cancelled).toBe(true);
+    expect(data.size).toBe(0);
   } finally {
     await cleanup?.();
     for (const socket of sockets) socket.destroy();

@@ -39,7 +39,8 @@ export async function claimIdentity(
 }
 
 /** Only provision a key in a directory this operation created exclusively. */
-export async function provision(binary: string, dataDir: string): Promise<void> {
+export async function provision(binary: string, dataDir: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   let fresh = false;
   try {
     await mkdir(dataDir, { mode: 0o700 });
@@ -52,11 +53,11 @@ export async function provision(binary: string, dataDir: string): Promise<void> 
       throw new Error("Existing identity directory has no saved signer. Configure it with concord before connecting.");
     });
   }
-  await startDaemon(binary, dataDir);
+  await startDaemon(binary, dataDir, signal);
   const rpc = new ConcordRpc(dataDir);
-  const signer = await rpc.call<{ type: string }>("signer.status");
+  const signer = await rpc.call<{ type: string }>("signer.status", {}, signal);
   if (signer.type === "none") {
     if (!fresh) throw new Error("Existing identity has no signer; refusing to replace it.");
-    await rpc.call("signer.setKey", { generate: true });
+    await rpc.call("signer.setKey", { generate: true }, signal);
   }
 }

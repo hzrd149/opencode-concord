@@ -1,0 +1,121 @@
+import { resolve } from "node:path";
+
+export interface ConnectOptions {
+  community: string;
+  name?: string;
+  identity?: string;
+  channels?: string[];
+}
+
+export interface IdentityOptions {
+  dataDir?: string;
+  name?: string;
+  channels?: string[];
+  controllers?: string[];
+}
+
+/** Quoted arguments without shell expansion or execution. */
+export function words(text: string): string[] {
+  const result: string[] = [];
+  let word = "";
+  let quote = "";
+  let started = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === "\\" && quote !== "'") {
+      if (++i >= text.length) throw new Error("Trailing escape. Quote names containing spaces.");
+      word += text[i];
+      started = true;
+    } else if (quote) {
+      if (char === quote) quote = "";
+      else word += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) result.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += char;
+      started = true;
+    }
+  }
+  if (quote) throw new Error("Unclosed quote.");
+  if (started) result.push(word);
+  return result;
+}
+
+export function validateName(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !value.trim() || value.length > 32) throw new Error("Name must be 1–32 characters.");
+}
+
+export function parseConnect(text: string): ConnectOptions {
+  if (text.trim().startsWith("{"))
+    throw new Error("Use an invite or community name with --name, --identity, or --channel; not JSON.");
+  const args = words(text);
+  const result: ConnectOptions = { community: "" };
+  let positional = false;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--" && !positional) {
+      positional = true;
+      continue;
+    }
+    if (!positional && token.startsWith("--")) {
+      const equal = token.indexOf("=");
+      const flag = equal < 0 ? token : token.slice(0, equal);
+      if (!["--name", "--identity", "--channel"].includes(flag)) throw new Error(`Unknown option: ${flag}`);
+      const value = equal < 0 ? args[++i] : token.slice(equal + 1);
+      if (!value?.trim() || value.startsWith("--")) throw new Error(`Supply a value for ${flag}.`);
+      if (flag === "--channel") (result.channels ??= []).push(value);
+      else {
+        const field = flag === "--name" ? "name" : "identity";
+        if (result[field] !== undefined) throw new Error(`Use ${flag} only once.`);
+        result[field] = value;
+      }
+    } else {
+      if (result.community) throw new Error('Quote community names containing spaces, for example "Development Team".');
+      result.community = token;
+    }
+  }
+  if (!result.community.trim()) throw new Error("Supply a community name or invite URL.");
+  if (result.name !== undefined) validateName(result.name);
+  return result;
+}
+
+export function identityOptions(value: unknown, directory: string): IdentityOptions {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("Identity options must be an object.");
+  const options = value as Record<string, unknown>;
+  if (options.name !== undefined) validateName(options.name);
+  if (options.dataDir !== undefined && (typeof options.dataDir !== "string" || !options.dataDir.trim()))
+    throw new Error("Identity dataDir must be a nonempty path.");
+  for (const field of ["channels", "controllers"]) {
+    const list = options[field];
+    if (list !== undefined && (!Array.isArray(list) || !list.every((v) => typeof v === "string" && v.trim())))
+      throw new Error(`${field} must be an array of nonempty strings.`);
+  }
+  const controllers = options.controllers as string[] | undefined;
+  if (controllers?.some((key) => !/^[a-f0-9]{64}$/.test(key)))
+    throw new Error("Controllers must be full lowercase hex pubkeys.");
+  const result: IdentityOptions = {};
+  if (options.name !== undefined) result.name = options.name as string;
+  if (options.dataDir !== undefined) result.dataDir = resolve(directory, options.dataDir as string);
+  if (options.channels !== undefined) result.channels = options.channels as string[];
+  if (controllers !== undefined) result.controllers = controllers;
+  return result;
+}
+
+export const help = `Concord commands:
+  /concord connect <invite-or-community> [--name "Agent name"] [--identity alias] [--channel general]
+  /concord new <invite-or-community> [same options]
+  /concord identities
+  /concord status
+  /concord pause
+  /concord resume
+  /concord disconnect
+
+Quote names containing spaces. Repeat --channel to select several channels.
+Named identities and controllers are configured in plugin options. No JSON commands.
+Disconnect keeps your identity and community membership.`;

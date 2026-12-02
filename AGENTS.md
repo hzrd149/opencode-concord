@@ -8,6 +8,9 @@
   Focus integration testing with `bun test tests/plugin.test.ts`; no real daemon executable, identity, or relay is needed.
 - Tests use local Unix sockets and fake daemon responses. Preserve cancellation and teardown checks; supported platforms
   are Linux and macOS.
+- Use `"package": "./dev-loader"` for local development with repo-local daemon data. OpenCode watches the entire
+  configured plugin directory despite Git exclusions; loading the root causes heartbeat-triggered reloads. Keep the
+  declared plugin ID stable to preserve storage. Local `opencode.json` and identity directories stay Git-excluded.
 
 ## Boundaries and invariants
 
@@ -21,6 +24,8 @@
   prompt IDs for retry deduplication. After stopping a watcher, reload its binding before saving pause/resume changes.
 - Preserve the distinction between operator steering and queued discussion. Current controllers are exact hex pubkeys;
   nicknames and community membership do not grant control.
+- Slash commands use human-readable flags, never JSON. Operator keys and identity paths belong in plugin options;
+  relative paths resolve against the OpenCode location, not the background service's working directory.
 
 ## Publication hygiene
 

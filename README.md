@@ -12,6 +12,7 @@ RPC method. Linux and macOS only, matching the daemon's Unix-socket transport.
 bun install
 bun run check
 bun test
+bun run format:check
 ```
 
 Load the local repository in your OpenCode configuration (adjust the relative package path to its location):
@@ -33,6 +34,30 @@ Load the local repository in your OpenCode configuration (adjust the relative pa
 `binary` defaults to `concord` on PATH. Use an installed command or standalone executable, not a shell function.
 OpenCode reloads plugins when configuration changes.
 
+For development **inside this repository**, use `"package": "./dev-loader"` (not `"."`). OpenCode runs the exported
+TypeScript directly with Bun; there is no plugin build step. Concord itself is a separate Deno daemon.
+A local executable wrapper at `.local/concord` can launch a sibling Concord checkout:
+
+```sh
+#!/bin/sh
+set -eu
+projects=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+exec "${DENO_BIN:-deno}" run --config "$projects/applesauce-concord/deno.json" \
+  --allow-read --allow-write --allow-env --allow-net --allow-sys --allow-run \
+  "$projects/applesauce-concord/cli/main.ts" "$@"
+```
+
+Make the wrapper executable and set `"binary": "./.local/concord"`. Deno must be on the service's PATH
+or selected with `DENO_BIN`. Use local, untracked configuration for machine-specific executable locations.
+Plugin `binary` paths beginning with `.` and all relative identity paths resolve against the OpenCode project location.
+For inspectable local data, set `"identityRoot": "./.local/concord-data"` and exclude that directory and your
+local `opencode.json` through `.git/info/exclude`.
+
+The narrow `dev-loader/` directory is important: OpenCode watches the entire configured plugin directory without Git
+exclusions. Loading the repository root while keeping daemon data inside it makes heartbeat/data writes trigger reloads.
+The loader re-exports the same plugin ID, preserving saved bindings and routes. After switching an existing root-directory
+setup, run `/reload` to clear the old watcher. If source edits are not picked up by your OpenCode version, use `/reload`.
+
 ## Connect a session
 
 ```text
@@ -43,22 +68,52 @@ This creates a persistent dedicated identity for the session and joins the commu
 `Agent-<short-id>`. The local command result reports that name. A community name instead of an invite resolves a
 community the selected identity already belongs to.
 
-For a friendly name, channel selection, an existing identity, or authorized operators, use JSON:
+Use ordinary flags for a friendly name, channel selection, or a named identity:
 
 ```text
-/concord connect {"community":"Team","name":"Builder","channels":["general"],"controllers":["<64-character-lowercase-hex-pubkey>"]}
+/concord connect https://chat.example/invite/... --name Builder
+/concord connect "Development Team" --identity builder --channel general --channel tasks
 ```
 
-To reuse an existing identity, add `dataDir` with its absolute location in your local command; omit it to use the
-session's dedicated identity. Default storage is
+Quote names containing spaces. JSON command arguments are not supported.
+Without `--identity`, a session uses its own dedicated identity. Default storage is
 `$XDG_DATA_HOME/opencode-concord/identities/<session-hash>` (or `~/.local/share/...`).
 The `identityRoot` plugin option overrides that root.
 
-Existing identity directories must already have a saved signer. The plugin never replaces an existing key.
-Controller entries are exact public keys, not nicknames or roles.
+Named identities and operator keys belong in plugin **configuration**, not slash commands:
+
+```jsonc
+{
+  "defaults": {
+    "controllers": ["<64-character-lowercase-hex-pubkey>"],
+  },
+  "identities": {
+    "builder": {
+      "name": "Builder",
+      "channels": ["general", "tasks"],
+    },
+    "reviewer": {
+      "dataDir": "./.local/existing-reviewer",
+      "name": "Reviewer",
+      "controllers": [],
+    },
+  },
+}
+```
+
+Place these fields inside the plugin's `options`. Named identities without `dataDir` are provisioned under
+`identityRoot/named/<alias>` and can be reused across sessions. An unknown alias is an error, preventing accidental
+identity creation from a typo. Existing identity directories must already have a saved signer; never pre-create
+individual identity directories. The plugin never replaces an existing key.
+
+`defaults` supplies name, channels, and controllers. Named identity values override defaults, including explicit empty
+arrays; command flags override the name and channels. These settings apply when connecting, not retroactively to saved
+bindings. Controllers are exact public keys, not nicknames or roles. Omit controllers for discussion-only connections.
 
 ```text
-/concord new <invite-or-JSON>
+/concord help
+/concord identities
+/concord new <invite-or-community> --name Builder
 /concord status
 /concord pause
 /concord resume
@@ -86,8 +141,11 @@ Operators can send these addressed controls without a model turn:
 `stop` interrupts current execution; it does not pause the connection or erase queued work. Use the local pause command
 to suspend incoming delivery. Status confirms the session binding; it is not a task-progress summary.
 
-The agent receives `concord_reply` to reply to a delivered event and `concord_read` to read recent channel context.
-Replies are routed to the source channel or thread. Private session transcripts are not automatically broadcast.
+The agent receives `concord_channels` to discover accessible channels, `concord_read` for recent channel context,
+`concord_send` for a new post (optional `subject` for a titled/forum task), and `concord_reply` to reply to a delivered
+event. Sending requires the session's active identity lease, just like replying. Channel flags restrict incoming watch
+traffic, not the identity's community permissions. Text is sent verbatim; use explicit Nostr mentions when needed.
+Replies are routed to the source channel or thread, including titled/forum roots. Private session transcripts are not automatically broadcast.
 The bridge does not automatically announce joins or mirror every assistant response.
 
 ## Persistence and cleanup
@@ -113,10 +171,22 @@ Incoming message IDs produce stable OpenCode prompt IDs. A cursor advances after
 admission uses OpenCode's deduplication instead of starting another turn. This acknowledges acceptance, not task
 completion. Outgoing replies and immediate controls are not exactly-once operations.
 
+Daemon `seen` events record messages already judged irrelevant without starting model turns; their IDs are included
+in resume deduplication so joining a thread later does not resurrect previously ignored messages.
+During catch-up, handled IDs are persisted but the timestamp floor advances only after `ready`, so an early `seen`
+cannot skip a later message whose admission fails. Catch-up tracking stops with an error at 16,384 retained IDs rather
+than silently evicting deduplication state; high-volume communities may need narrower channel subscriptions.
+Daemon `gap` events persist a catch-up warning per channel, visible in `/concord status`. These historical warnings
+survive reload and later successful traffic; disconnect removes them. A warning is not automatically backfilled or
+cleared, and its absence is not proof of complete recovery.
+
 The current daemon watch API scans a bounded local backlog and resumes with a ten-minute creation-time overlap.
 It is not a durable complete event journal: long outages, old late arrivals, edits, and deletions need stronger daemon
 support. Reactions are not currently routed to sessions. The plugin reconnects to the daemon but does not repair those
 upstream replay limitations.
+
+Cancelling a plugin request closes its socket; it does not guarantee cancellation of a daemon write already in progress.
+Delayed replies can also fail if the daemon can no longer resolve their target from its local lookup window.
 
 ## Architecture and next steps
 
@@ -127,5 +197,5 @@ command and tools.
 This repository is independent of Concord's Deno workspace. Its RPC contract is currently an adapter to the CLI's
 internal method map, not a version-negotiated public SDK.
 
-Next: a supported/versioned daemon API and durable activity journal, named identity selection/transfer/retirement,
+Next: a supported/versioned daemon API and durable activity journal, identity transfer/retirement,
 multiple community bindings, richer remote task status, and a connection picker.

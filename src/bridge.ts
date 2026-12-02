@@ -3,10 +3,57 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Plugin } from "@opencode/plugin";
 import { claimIdentity, startDaemon } from "./backend.ts";
 import { ConcordRpc } from "./rpc.ts";
-import { acknowledge, type Binding, isMessage, type MessageEvent, promptFor } from "./types.ts";
+import {
+  acknowledge,
+  acknowledgeSeen,
+  finishCatchUp,
+  type Binding,
+  isGap,
+  isMessage,
+  isSeen,
+  type MessageEvent,
+  promptFor,
+} from "./types.ts";
 
 export type Context = Parameters<Plugin.Plugin["setup"]>[0];
 const key = (sessionID: string) => `binding/${sessionID}`;
+// Fail closed rather than evict uncommitted replay IDs or let a stalled catch-up grow without bound.
+const MAX_CATCH_UP_IDS = 16_384;
+const isReady = (event: unknown): boolean =>
+  !!event && typeof event === "object" && "type" in event && event.type === "ready";
+interface Route {
+  community: string;
+  channel: string;
+  thread: string | null;
+}
+
+function routeFor(event: MessageEvent, views: ReadonlyMap<string, string>): Route {
+  const message = event.message;
+  const root =
+    message.kind === 11 ||
+    (message.kind === 9 && !message.replyTo && (message.subject !== undefined || views.get(event.channel) === "forum"));
+  return { community: event.community, channel: event.channel, thread: message.thread ?? (root ? message.id : null) };
+}
+
+function sendReply(
+  rpc: ConcordRpc,
+  route: Route,
+  eventID: string,
+  text: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return route.thread
+    ? rpc.call(
+        "thread.reply",
+        { community: route.community, channel: route.channel, target: eventID, text, raw: true },
+        signal,
+      )
+    : rpc.call(
+        "message.send",
+        { community: route.community, channel: route.channel, replyTo: eventID, text, raw: true },
+        signal,
+      );
+}
 
 /** Owns one subscription per session, with sequential durable admission before cursor advance. */
 export class Bridge {
@@ -93,6 +140,13 @@ export class Bridge {
           await startDaemon(this.binary, binding.dataDir, abort.signal);
           abort.signal.throwIfAborted();
           await this.ctx.session.get({ sessionID: binding.sessionID }, { signal: abort.signal });
+          const channels = await rpc.call<{ id: string; view: string }[]>(
+            "channel.list",
+            { community: binding.community },
+            abort.signal,
+          );
+          const views = new Map(channels.map((channel) => [channel.id, channel.view]));
+          let catchingUp = true;
           for await (const event of rpc.stream(
             "watch",
             {
@@ -106,8 +160,8 @@ export class Bridge {
             abort.signal,
           )) {
             this.errors.delete(binding.sessionID);
-            if (!isMessage(event) || binding.delivered.some(([id]) => id === event.message.id)) continue;
-            await this.deliver(binding, event, rpc, abort.signal);
+            await this.observe(binding, event, rpc, abort.signal, views, catchingUp);
+            if (isReady(event)) catchingUp = false;
           }
         } catch (error) {
           if (abort.signal.aborted) break;
@@ -124,36 +178,88 @@ export class Bridge {
     }
   }
 
-  async deliver(binding: Binding, event: MessageEvent, rpc: ConcordRpc, signal?: AbortSignal): Promise<void> {
+  /** Persist cursor-only events without admitting a prompt. Gap warnings survive reconnects. */
+  async observe(
+    binding: Binding,
+    event: unknown,
+    rpc: ConcordRpc,
+    signal?: AbortSignal,
+    views: ReadonlyMap<string, string> = new Map(),
+    catchingUp = false,
+  ): Promise<void> {
+    if (catchingUp && isReady(event)) {
+      const next = { ...binding, delivered: [...binding.delivered] };
+      finishCatchUp(next);
+      await this.save(next);
+      Object.assign(binding, next);
+    } else if (isSeen(event)) {
+      if (binding.delivered.some(([id]) => id === event.id)) return;
+      if (catchingUp) this.checkCatchUpCapacity(binding);
+      const next = { ...binding, delivered: [...binding.delivered] };
+      acknowledgeSeen(next, event, !catchingUp);
+      await this.save(next);
+      Object.assign(binding, next);
+    } else if (isGap(event)) {
+      this.checkPlace(binding, event);
+      const gap = {
+        type: event.type,
+        community: event.community,
+        channel: event.channel,
+        reason: event.reason,
+        since: event.since,
+        oldest: event.oldest,
+      };
+      const next = {
+        ...binding,
+        gaps: [...(binding.gaps ?? []).filter((held) => held.channel !== event.channel), gap].slice(-64),
+      };
+      await this.save(next);
+      Object.assign(binding, next);
+    } else if (isMessage(event)) {
+      await this.deliver(binding, event, rpc, signal, views, catchingUp);
+    }
+  }
+
+  private checkCatchUpCapacity(binding: Binding): void {
+    if (binding.delivered.length >= MAX_CATCH_UP_IDS)
+      throw new Error(
+        "Concord catch-up cursor reached 16384 IDs; replay retained without advancing. Operator recovery required.",
+      );
+  }
+
+  private checkPlace(binding: Binding, event: { community: string; channel: string }): void {
     if (event.community !== binding.community) throw new Error("Unexpected community in watch event");
     if (binding.channels.length && !binding.channels.includes(event.channel)) throw new Error("Unexpected channel");
+  }
+
+  async deliver(
+    binding: Binding,
+    event: MessageEvent,
+    rpc: ConcordRpc,
+    signal?: AbortSignal,
+    views: ReadonlyMap<string, string> = new Map(),
+    catchingUp = false,
+  ): Promise<void> {
+    this.checkPlace(binding, event);
+    if (binding.delivered.some(([id]) => id === event.message.id)) return;
+    if (catchingUp) this.checkCatchUpCapacity(binding);
+    const route = routeFor(event, views);
     const authorized = binding.controllers.includes(event.message.author);
     const control = /(?:^|\s)!concord\s+(stop|status)\s*$/.exec(event.message.content)?.[1];
     if (authorized && control) {
       if (control === "stop")
         await this.ctx.session.interrupt({ sessionID: binding.sessionID, resume: false }, { signal });
       const session = await this.ctx.session.get({ sessionID: binding.sessionID }, { signal });
-      await rpc.call(
-        "message.send",
-        {
-          community: binding.community,
-          channel: event.channel,
-          replyTo: event.message.id,
-          raw: true,
-          text:
-            control === "stop"
-              ? `${binding.name}: interrupted.`
-              : `${binding.name}: connected to session ${session.id}.`,
-        },
+      await sendReply(
+        rpc,
+        route,
+        event.message.id,
+        control === "stop" ? `${binding.name}: interrupted.` : `${binding.name}: connected to session ${session.id}.`,
         signal,
       );
     } else {
       // Persist routing before admission: replies can start as soon as the prompt is accepted.
-      await this.ctx.storage.set(`route/${binding.sessionID}/${event.message.id}`, {
-        community: event.community,
-        channel: event.channel,
-        thread: event.message.thread ?? null,
-      });
+      await this.ctx.storage.set(`route/${binding.sessionID}/${event.message.id}`, { ...route });
       const hash = createHash("sha256").update(`${binding.sessionID}:${event.message.id}`).digest("hex");
       await this.ctx.session.prompt(
         {
@@ -166,8 +272,50 @@ export class Bridge {
         { signal },
       );
     }
-    acknowledge(binding, event);
-    await this.save(binding);
+    const next = { ...binding, delivered: [...binding.delivered] };
+    acknowledge(next, event, !catchingUp);
+    await this.save(next);
+    Object.assign(binding, next);
+  }
+
+  async send(
+    sessionID: string,
+    channel: string,
+    text: string,
+    subject?: string,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const binding = await this.get(sessionID);
+    if (!binding) throw new Error("This session is not connected to Concord.");
+    const run = this.running.get(sessionID);
+    if (binding.paused || !run || run.abort.signal.aborted) {
+      throw new Error(
+        "This session does not hold an active identity lease. Resume its Concord connection before sending.",
+      );
+    }
+    signal = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
+    signal.throwIfAborted();
+    const rpc = new ConcordRpc(binding.dataDir);
+    const channels = await rpc.call<{ id: string; name: string; accessible: boolean }[]>(
+      "channel.list",
+      { community: binding.community },
+      signal,
+    );
+    // A pause/unload during resolution must not start a new write under the old lease.
+    signal.throwIfAborted();
+    const matches = channels.filter((entry) => entry.accessible && (entry.id === channel || entry.name === channel));
+    if (matches.length !== 1) throw new Error(`Channel must match exactly one accessible channel: ${channel}`);
+    return await rpc.call(
+      "message.send",
+      {
+        community: binding.community,
+        channel: matches[0].id,
+        text,
+        raw: true,
+        ...(subject === undefined ? {} : { subject }),
+      },
+      signal,
+    );
   }
 
   async reply(sessionID: string, eventID: string, text: string, signal?: AbortSignal): Promise<unknown> {
@@ -180,26 +328,10 @@ export class Bridge {
       );
     }
     signal = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
-    const route = (await this.ctx.storage.get(`route/${sessionID}/${eventID}`)) as
-      | {
-          community: string;
-          channel: string;
-          thread: string | null;
-        }
-      | undefined;
+    const route = (await this.ctx.storage.get(`route/${sessionID}/${eventID}`)) as Route | undefined;
     if (!route || route.community !== binding.community)
       throw new Error("No reply route for this event in this session.");
     const rpc = new ConcordRpc(binding.dataDir);
-    return route.thread
-      ? await rpc.call(
-          "thread.reply",
-          { community: route.community, channel: route.channel, target: eventID, text, raw: true },
-          signal,
-        )
-      : await rpc.call(
-          "message.send",
-          { community: route.community, channel: route.channel, replyTo: eventID, text, raw: true },
-          signal,
-        );
+    return await sendReply(rpc, route, eventID, text, signal);
   }
 }
