@@ -167,7 +167,12 @@ Replies are routed to the source channel or thread, including titled/forum roots
 The bridge does not automatically announce joins or mirror every assistant response.
 
 To answer a conversation that predates the session, call `concord_reply` with `eventID` (the full 64-character hex
-message ID), `channel` (exact accessible name or ID), and `text`. This defaults to `thread.reply`: a root starts a
+message ID) and `text`. Without a saved route, the daemon's `message.reply` resolves the channel and reply type
+automatically within the bound community (requires CLI `7fa8a04` or newer). Unknown or unreadable targets fail;
+thread replies require their root to be held locally. Failures are not retried as a different kind of publication.
+
+Optionally supply `channel` (exact accessible name or ID) to explicitly select a destination.
+This defaults to `thread.reply`: a root starts a
 thread, while an existing reply stays in its thread. Add `mode: "inline"` to send a chat quote instead.
 Omit `channel` to preserve the saved routing of a delivered event; `mode` requires an explicit channel.
 The daemon resolves the target within the bound community and channel, so missing targets fail instead of creating

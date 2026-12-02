@@ -93,7 +93,7 @@ export default Plugin.define({
         await bridge.start(binding, release);
         return `Connected ${name} to ${community.id}. Controllers: ${binding.controllers.length}.
 Tools: concord_channels discovers destinations; concord_read reads history or threads (mode/limit); concord_send posts new messages;
-concord_reply replies to delivered events or an existing full event ID with channel (thread by default).
+concord_reply replies by full event ID, automatically resolving the channel/type when no saved route exists.
 Use /concord nickname "Agent name" to change your community nickname.`;
       } catch (error) {
         await release();
@@ -253,7 +253,7 @@ Use /concord nickname "Agent name" to change your community nickname.`;
       editor.add({
         name: "concord_reply",
         description:
-          "Reply to a delivered event using its saved route, or supply channel with a full event ID to reply to an existing conversation. Explicit channel defaults to a thread reply; mode inline sends a chat quote instead. Never mirror private session history.",
+          "Reply by full event ID in this session's community. Uses a saved route or asks the daemon to resolve channel and reply type automatically. Optional explicit channel defaults to a thread reply; mode inline with channel sends a chat quote instead. Never mirror private session history.",
         input: {
           type: "object",
           properties: {

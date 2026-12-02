@@ -27,6 +27,12 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       if (!buffer.includes("\n")) return;
       const request = JSON.parse(buffer.trim());
       calls.push(request);
+      if (request.method === "message.reply" && request.params.message === "e".repeat(64)) {
+        socket.end(
+          JSON.stringify({ id: request.id, error: { message: "Target not held", data: { code: "NOT_FOUND" } } }) + "\n",
+        );
+        return;
+      }
       if (request.method === "daemon.source" && sourceState === "legacy") {
         socket.end(
           JSON.stringify({
@@ -56,6 +62,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         "nickname.set": {},
         "message.send": { id: "sent" },
         "thread.reply": { id: "sent-thread" },
+        "message.reply": { id: "auto-reply", channel: "channel", thread: "root" },
         "message.list": [{ id: eventID, content: "Local context" }],
         "thread.list": [{ id: eventID, subject: "Existing topic" }],
         "thread.show": { root: { id: eventID }, replies: [] },
@@ -195,9 +202,14 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       tools.get("concord_send").execute({ channel: "private", text: "No access" }, toolContext),
     ).rejects.toThrow();
     const oldID = "d".repeat(64);
-    await expect(tools.get("concord_reply").execute({ eventID: oldID, text: "Old" }, toolContext)).rejects.toThrow(
-      "Supply channel",
-    );
+    const automatic = await tools.get("concord_reply").execute({ eventID: oldID, text: "Old" }, toolContext);
+    expect(JSON.parse(automatic.content)).toEqual({ id: "auto-reply", channel: "channel", thread: "root" });
+    expect(calls.find((call) => call.method === "message.reply").params).toEqual({
+      community: "community",
+      message: oldID,
+      text: "Old",
+      raw: true,
+    });
     await tools
       .get("concord_reply")
       .execute({ eventID: oldID, channel: "general", text: "Existing thread" }, toolContext);
@@ -223,8 +235,13 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     expect(calls.find((call) => call.method === "message.send" && call.params.replyTo === oldID).params.inline).toBe(
       true,
     );
-    const writes = () => calls.filter((call) => ["message.send", "thread.reply"].includes(call.method)).length;
+    const writes = () =>
+      calls.filter((call) => ["message.send", "thread.reply", "message.reply"].includes(call.method)).length;
     const before = writes();
+    await expect(
+      tools.get("concord_reply").execute({ eventID: "e".repeat(64), text: "Missing" }, toolContext),
+    ).rejects.toThrow("Target not held");
+    expect(writes()).toBe(before + 1);
     await expect(
       tools.get("concord_reply").execute(
         {
@@ -245,7 +262,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         toolContext,
       ),
     ).rejects.toThrow("requires a channel");
-    expect(writes()).toBe(before);
+    expect(writes()).toBe(before + 1);
     await expect(invoke("nickname Unquoted Name")).rejects.toThrow("nickname");
     watched = Promise.withResolvers<void>();
     await invoke('nickname "Builder Two"');

@@ -379,8 +379,15 @@ export class Bridge {
         thread: explicit.mode === "inline" ? null : eventID,
       };
     }
-    if (!route || route.community !== binding.community)
-      throw new Error("No reply route for this event. Supply channel to reply to an existing conversation.");
+    if (!route) {
+      signal.throwIfAborted();
+      return await rpc.call(
+        "message.reply",
+        { community: binding.community, message: eventID, text, raw: true },
+        signal,
+      );
+    }
+    if (route.community !== binding.community) throw new Error("Reply route belongs to a different community.");
     signal.throwIfAborted();
     return await sendReply(rpc, route, eventID, text, signal, explicit?.mode === "inline");
   }

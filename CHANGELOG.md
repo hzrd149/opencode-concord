@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Automatically resolve reply channel/type through `message.reply` when no saved route or explicit channel is supplied.
+
 - Show daemon-owned source state and stale-code warnings in `/concord status`, with an older-daemon fallback.
 
 - Use `message.show` for exact full-ID local message reads and preserve daemon response warnings in read coverage.
