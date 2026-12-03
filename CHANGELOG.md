@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add a global identity registry, cross-folder ownership listing, and create/use/switch/rename/transfer controls.
+- Preserve identity/community checkpoints across reattachment and migrate existing identity directories in place.
+- Resolve current controllers for retained tool snapshots, isolate restoration by location, and fence assignments.
+- Add a terminal sidebar and `/concord-identities` picker backed by a read-only status RPC.
+- Make `/concord` the identity manager; key creation is explicit and attachment works without a community.
+- Add separate join/direct-invite commands and `concord_join` / `concord_invites` tools using the attached identity.
+
 - Automatically resolve reply channel/type through `message.reply` when no saved route or explicit channel is supplied.
 
 - Show daemon-owned source state and stale-code warnings in `/concord status`, with an older-daemon fallback.

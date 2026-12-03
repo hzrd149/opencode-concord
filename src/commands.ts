@@ -108,9 +108,18 @@ export function identityOptions(value: unknown, directory: string): IdentityOpti
 }
 
 export const help = `Concord commands:
-  /concord connect <invite-or-community> [--name "Agent name"] [--identity alias] [--channel general]
+  /concord (identity manager)
+  /concord join <invite-or-community>
+  /concord invites
+  /concord accept-invite <invite-id>
+  /concord connect <invite-or-community> --identity <existing-identity> [--name "Agent name"] [--channel general]
   /concord new <invite-or-community> [same options]
   /concord identities
+  /concord identity create "Label"
+  /concord identity rename <identity> "Label"
+  /concord use <identity> [community]
+  /concord switch <identity> [community]
+  /concord transfer <identity> --from <session-id> [community]
   /concord nickname "Agent name"
   /concord status
   /concord pause
@@ -119,4 +128,9 @@ export const help = `Concord commands:
 
 Quote names containing spaces. Repeat --channel to select several channels.
 Named identities and controllers are configured in plugin options. No JSON commands.
+The global identity registry also accepts stable identity IDs or unique labels.
+Use attaches an available identity; switch replaces this session's attachment after validating the destination.
+Transfer explicitly releases the named source session; it never steals another controller's lease.
+Key creation is explicit: identity create. Use attaches an identity even before joining a community.
+Agents can list direct invites with concord_invites and join/accept with concord_join, using their existing identity.
 Disconnect keeps your identity and community membership.`;

@@ -3,6 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Plugin } from "@opencode/plugin";
 import { claimIdentity, startDaemon } from "./backend.ts";
 import { ConcordRpc } from "./rpc.ts";
+import type { IdentityRegistry } from "./registry.ts";
+import { serializeSession } from "./runtime.ts";
 import {
   acknowledge,
   acknowledgeSeen,
@@ -66,15 +68,71 @@ function sendReply(
 /** Owns one subscription per session, with sequential durable admission before cursor advance. */
 export class Bridge {
   private running = new Map<string, { abort: AbortController; task: Promise<void> }>();
+  private closing?: Promise<void>;
+  onClose?: () => Promise<void>;
   readonly errors = new Map<string, string>();
   constructor(
     readonly ctx: Context,
     readonly binary: string,
     readonly incomingHeader?: string,
+    readonly registry?: IdentityRegistry,
+    readonly owners: readonly string[] = [],
   ) {}
 
   async get(sessionID: string): Promise<Binding | undefined> {
-    return (await this.ctx.storage.get(key(sessionID))) as unknown as Binding | undefined;
+    const binding = (await this.ctx.storage.get(key(sessionID))) as unknown as Binding | undefined;
+    if (!binding) return;
+    if (binding.directory && binding.directory !== this.ctx.location.directory) return;
+    if (binding.identityID && this.registry) {
+      const owner = (await this.registry.get(binding.identityID))?.attachment;
+      if (
+        !owner ||
+        owner.sessionID !== sessionID ||
+        owner.generation !== binding.generation ||
+        owner.directory !== this.ctx.location.directory
+      )
+        return;
+    }
+    return binding;
+  }
+
+  async assertLocation(sessionID: string, signal?: AbortSignal): Promise<void> {
+    const session = await this.ctx.session.get({ sessionID }, { signal });
+    if (session.location?.directory && session.location.directory !== this.ctx.location.directory)
+      throw Object.assign(new Error("Session moved; explicit identity transfer required."), { code: "SESSION_MOVED" });
+  }
+
+  private async owns(binding: Binding): Promise<boolean> {
+    try {
+      await this.assertLocation(binding.sessionID);
+    } catch {
+      return false;
+    }
+    if (!this.registry || !binding.identityID) return true;
+    const current = await this.get(binding.sessionID);
+    return (
+      !!current &&
+      current.identityID === binding.identityID &&
+      current.generation === binding.generation &&
+      current.dataDir === binding.dataDir &&
+      current.community === binding.community &&
+      !current.paused
+    );
+  }
+
+  /** Called only after authoritative session deletion, including recovery after missed delete events. */
+  async forgetDeleted(sessionID: string): Promise<void> {
+    await this.stop(sessionID);
+    if (this.registry) {
+      for (const identity of await this.registry.list()) {
+        const owner = identity.attachment;
+        if (owner?.sessionID === sessionID && owner.directory === this.ctx.location.directory)
+          await this.registry.release(identity.id, owner.generation);
+      }
+    }
+    const stored = (await this.ctx.storage.get(key(sessionID))) as unknown as Binding | undefined;
+    if (!stored?.directory || stored.directory === this.ctx.location.directory)
+      await this.ctx.storage.remove(key(sessionID));
   }
 
   active(sessionID: string): boolean {
@@ -82,8 +140,43 @@ export class Bridge {
     return !!run && !run.abort.signal.aborted;
   }
 
+  async leaseSignal(sessionID: string, signal?: AbortSignal): Promise<AbortSignal> {
+    const binding = await this.get(sessionID);
+    const run = this.running.get(sessionID);
+    if (!binding) throw new Error("Session has no identity. Use /concord to create or attach one.");
+    if (binding.paused || !run || run.abort.signal.aborted)
+      throw new Error("This session does not hold an active identity lease. Resume its Concord connection first.");
+    const combined = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
+    combined.throwIfAborted();
+    await this.assertLocation(sessionID, combined);
+    return combined;
+  }
+
   async save(binding: Binding): Promise<void> {
+    if (binding.community && binding.identityID && binding.generation && this.registry)
+      await this.registry.saveCheckpoint(binding.identityID, binding, binding.generation);
     await this.ctx.storage.set(key(binding.sessionID), JSON.parse(JSON.stringify(binding)));
+  }
+
+  /** Register legacy keys in place, never provision or replace them during restore. */
+  async adopt(binding: Binding): Promise<Binding> {
+    if (!this.registry) return binding;
+    const session = await this.ctx.session.get({ sessionID: binding.sessionID });
+    if (session.location?.directory && session.location.directory !== this.ctx.location.directory)
+      throw new Error("Session belongs to another OpenCode location.");
+    const identity = await this.registry.register({ dataDir: binding.dataDir, label: binding.name });
+    const record = await this.registry.attach(identity.id, {
+      sessionID: binding.sessionID,
+      directory: this.ctx.location.directory,
+      title: session.title,
+      paused: binding.paused,
+    });
+    return {
+      ...binding,
+      directory: this.ctx.location.directory,
+      identityID: record.id,
+      generation: record.attachment!.generation,
+    };
   }
 
   async restore(): Promise<void> {
@@ -91,17 +184,44 @@ export class Bridge {
     do {
       const page = await this.ctx.storage.scan({ prefix: "binding/", after, limit: 100 });
       for (const entry of page.entries) {
-        const binding = entry.value as unknown as Binding;
-        if (!binding.paused)
-          await this.start(binding).catch((error) => {
+        let binding = entry.value as unknown as Binding;
+        if (binding.directory && binding.directory !== this.ctx.location.directory) continue;
+        await serializeSession(binding.sessionID, async () => {
+          try {
+            const latest = (await this.ctx.storage.get(key(binding.sessionID))) as unknown as Binding | undefined;
+            if (!latest || (latest.directory && latest.directory !== this.ctx.location.directory)) return;
+            binding = latest;
+            const session = await this.ctx.session.get({ sessionID: binding.sessionID });
+            if (session.location?.directory && session.location.directory !== this.ctx.location.directory) return;
+            if (!binding.identityID) {
+              binding = await this.adopt(binding);
+              await this.save(binding);
+            } else {
+              const current = await this.get(binding.sessionID);
+              if (!current) return;
+              binding = current;
+            }
+            if (!binding.paused) await this.start(binding);
+          } catch (error) {
+            if (
+              typeof error === "object" &&
+              error !== null &&
+              "_tag" in error &&
+              error._tag === "SessionNotFoundError"
+            ) {
+              await this.forgetDeleted(binding.sessionID);
+              return;
+            }
             this.errors.set(binding.sessionID, String(error));
-          });
+          }
+        });
       }
       after = page.next;
     } while (after);
   }
 
   async start(binding: Binding, claimed?: () => Promise<void>): Promise<void> {
+    if (this.closing) throw new Error("Concord controller is unloading.");
     if (this.running.has(binding.sessionID)) return;
     const abort = new AbortController();
     const release =
@@ -125,12 +245,23 @@ export class Bridge {
     await run?.task;
   }
 
-  async close(): Promise<void> {
-    await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+  close(): Promise<void> {
+    if (!this.closing) {
+      for (const run of this.running.values()) run.abort.abort();
+      this.closing = (async () => {
+        await this.onClose?.();
+        await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+      })();
+    }
+    return this.closing;
   }
 
   async disconnect(sessionID: string): Promise<void> {
+    const binding = await this.get(sessionID);
+    if (!binding) return;
     await this.stop(sessionID);
+    if (binding.identityID && binding.generation && this.registry)
+      await this.registry.detach(binding.identityID, binding.generation);
     await this.ctx.storage.remove(key(sessionID));
     let after: string | undefined;
     do {
@@ -146,9 +277,27 @@ export class Bridge {
     try {
       while (!abort.signal.aborted) {
         try {
+          await this.assertLocation(binding.sessionID, abort.signal);
+          if (!(await this.owns(binding))) {
+            this.errors.set(binding.sessionID, "Identity assignment or session location changed; transfer required.");
+            abort.abort();
+            break;
+          }
           await startDaemon(this.binary, binding.dataDir, abort.signal);
           abort.signal.throwIfAborted();
-          await this.ctx.session.get({ sessionID: binding.sessionID }, { signal: abort.signal });
+          await this.assertLocation(binding.sessionID, abort.signal);
+          if (binding.identityID && this.registry) {
+            const signer = await rpc.call<{ pubkey?: string }>("signer.status", {}, abort.signal);
+            await this.registry.register({ dataDir: binding.dataDir, label: binding.name, pubkey: signer.pubkey });
+          }
+          if (!binding.community) {
+            this.errors.delete(binding.sessionID);
+            await new Promise<void>((resolve) => {
+              if (abort.signal.aborted) resolve();
+              else abort.signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            break;
+          }
           const channels = await rpc.call<{ id: string; view: string }[]>(
             "channel.list",
             { community: binding.community },
@@ -168,13 +317,25 @@ export class Bridge {
             },
             abort.signal,
           )) {
+            if (!(await this.owns(binding))) {
+              this.errors.set(binding.sessionID, "Identity assignment changed; controller stopped.");
+              abort.abort();
+              break;
+            }
             this.errors.delete(binding.sessionID);
             await this.observe(binding, event, rpc, abort.signal, views, catchingUp);
             if (isReady(event)) catchingUp = false;
           }
         } catch (error) {
           if (abort.signal.aborted) break;
+          if (error instanceof Error && "code" in error && error.code === "SESSION_MOVED") {
+            this.errors.set(binding.sessionID, error.message);
+            abort.abort();
+            break;
+          }
           if (typeof error === "object" && error !== null && "_tag" in error && error._tag === "SessionNotFoundError") {
+            if (binding.identityID && binding.generation && this.registry)
+              await this.registry.release(binding.identityID, binding.generation);
             await this.ctx.storage.remove(key(binding.sessionID));
             break;
           }
@@ -249,16 +410,19 @@ export class Bridge {
     views: ReadonlyMap<string, string> = new Map(),
     catchingUp = false,
   ): Promise<void> {
+    if (!(await this.owns(binding))) throw new Error("Identity assignment changed; stale controller delivery refused.");
     this.checkPlace(binding, event);
     if (binding.delivered.some(([id]) => id === event.message.id)) return;
     if (catchingUp) this.checkCatchUpCapacity(binding);
     const route = routeFor(event, views);
-    const authorized = binding.controllers.includes(event.message.author);
+    const authorized = this.owners.includes(event.message.author) || binding.controllers.includes(event.message.author);
     const control = /(?:^|\s)!concord\s+(stop|status)\s*$/.exec(event.message.content)?.[1];
     if (authorized && control) {
+      await this.assertLocation(binding.sessionID, signal);
       if (control === "stop")
         await this.ctx.session.interrupt({ sessionID: binding.sessionID, resume: false }, { signal });
       const session = await this.ctx.session.get({ sessionID: binding.sessionID }, { signal });
+      await this.assertLocation(binding.sessionID, signal);
       await sendReply(
         rpc,
         route,
@@ -269,12 +433,13 @@ export class Bridge {
     } else {
       // Persist routing before admission: replies can start as soon as the prompt is accepted.
       await this.ctx.storage.set(`route/${binding.sessionID}/${event.message.id}`, { ...route });
+      await this.assertLocation(binding.sessionID, signal);
       const hash = createHash("sha256").update(`${binding.sessionID}:${event.message.id}`).digest("hex");
       await this.ctx.session.prompt(
         {
           sessionID: binding.sessionID,
           id: `msg_${hash}`,
-          text: promptFor(binding, event, this.incomingHeader),
+          text: promptFor(binding, event, this.incomingHeader, this.owners),
           metadata: { source: "concord", eventID: event.message.id, author: event.message.author },
           delivery: authorized ? "steer" : "queue",
         },
@@ -296,6 +461,7 @@ export class Bridge {
   ): Promise<unknown> {
     const binding = await this.get(sessionID);
     if (!binding) throw new Error("This session is not connected to Concord.");
+    if (!binding.community) throw new Error("No community selected. Use /concord join or concord_join.");
     const run = this.running.get(sessionID);
     if (binding.paused || !run || run.abort.signal.aborted) {
       throw new Error(
@@ -312,6 +478,7 @@ export class Bridge {
     );
     // A pause/unload during resolution must not start a new write under the old lease.
     signal.throwIfAborted();
+    await this.assertLocation(sessionID, signal);
     const matches = channels.filter((entry) => entry.accessible && (entry.id === channel || entry.name === channel));
     if (matches.length !== 1) throw new Error(`Channel must match exactly one accessible channel: ${channel}`);
     return await rpc.call(
@@ -330,10 +497,12 @@ export class Bridge {
   async nickname(sessionID: string, name: string, signal?: AbortSignal): Promise<void> {
     const binding = await this.get(sessionID);
     if (!binding) throw new Error("This session is not connected to Concord.");
+    if (!binding.community) throw new Error("No community selected. Use /concord join or concord_join.");
     const run = this.running.get(sessionID);
     if (binding.paused || !run || run.abort.signal.aborted)
       throw new Error("This session does not hold an active identity lease. Resume its Concord connection first.");
     signal = signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal;
+    await this.assertLocation(sessionID, signal);
     await new ConcordRpc(binding.dataDir).call("nickname.set", { community: binding.community, name }, signal);
     // The watcher owns a mutable binding; stop it before updating persisted metadata.
     await this.stop(sessionID);
@@ -342,6 +511,41 @@ export class Bridge {
     current.name = name;
     await this.save(current);
     if (!current.paused) await this.start(current);
+  }
+
+  async react(
+    sessionID: string,
+    eventID: string,
+    reaction: string,
+    signal?: AbortSignal,
+    channel?: string,
+  ): Promise<unknown> {
+    if (!/^[a-f0-9]{64}$/.test(eventID) || !reaction.trim())
+      throw new Error("A full event ID and nonempty reaction are required.");
+    if (channel !== undefined && !channel.trim()) throw new Error("Channel must be nonempty.");
+    const binding = await this.get(sessionID);
+    if (!binding) throw new Error("This session is not connected to Concord.");
+    if (!binding.community) throw new Error("No community selected. Use concord_join first.");
+    const lease = await this.leaseSignal(sessionID, signal);
+    const rpc = new ConcordRpc(binding.dataDir);
+    if (channel === undefined) {
+      const route = (await this.ctx.storage.get(`route/${sessionID}/${eventID}`)) as Route | undefined;
+      if (!route) throw new Error("No saved route for this post. Supply its channel name or ID with the reaction.");
+      if (route.community !== binding.community) throw new Error("Reaction route belongs to a different community.");
+      channel = route.channel;
+    } else {
+      const channels = await rpc.call<{ id: string; name: string; accessible: boolean }[]>(
+        "channel.list",
+        { community: binding.community },
+        lease,
+      );
+      const matches = channels.filter((item) => item.accessible && (item.id === channel || item.name === channel));
+      if (matches.length !== 1) throw new Error("Channel must match exactly one accessible channel.");
+      channel = matches[0]!.id;
+    }
+    lease.throwIfAborted();
+    await this.assertLocation(sessionID, lease);
+    return rpc.call("message.react", { community: binding.community, channel, message: eventID, reaction }, lease);
   }
 
   async reply(
@@ -353,6 +557,7 @@ export class Bridge {
   ): Promise<unknown> {
     const binding = await this.get(sessionID);
     if (!binding) throw new Error("This session is not connected to Concord.");
+    if (!binding.community) throw new Error("No community selected. Use /concord join or concord_join.");
     const run = this.running.get(sessionID);
     if (binding.paused || !run || run.abort.signal.aborted) {
       throw new Error(
@@ -381,6 +586,7 @@ export class Bridge {
     }
     if (!route) {
       signal.throwIfAborted();
+      await this.assertLocation(sessionID, signal);
       return await rpc.call(
         "message.reply",
         { community: binding.community, message: eventID, text, raw: true },
@@ -389,6 +595,7 @@ export class Bridge {
     }
     if (route.community !== binding.community) throw new Error("Reply route belongs to a different community.");
     signal.throwIfAborted();
+    await this.assertLocation(sessionID, signal);
     return await sendReply(rpc, route, eventID, text, signal, explicit?.mode === "inline");
   }
 }

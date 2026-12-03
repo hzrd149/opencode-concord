@@ -86,6 +86,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       binary: "/bin/true",
       incomingHeader: "Concord development update.\nRespond only when you have something useful to add.",
       identityRoot: "./identities",
+      registryRoot: "./registry",
       defaults: { name: "Default agent", controllers: ["a".repeat(64)] },
       identities: { builder: { dataDir: ".", controllers: [] } },
     },
@@ -111,8 +112,9 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         }),
     },
     tool: { transform: async (fn: any) => fn({ add: (value: any) => tools.set(value.name, value) }) },
+    rpc: { register: async () => ({}) },
     session: {
-      get: async () => ({ id: "ses_test" }),
+      get: async () => ({ id: "ses_test", title: "Test agent", location: { directory: dir } }),
       synthetic: async ({ text }: { text: string }) => {
         notices.push(text);
       },
@@ -359,6 +361,19 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       () => true,
     );
     await stalled.promise;
+    // Read-only commands must not sit behind the stalled mutation (even in this session).
+    const beforeReads = notices.length;
+    await Promise.race([
+      Promise.all([
+        invoke("help"),
+        invoke("identities"),
+        expect(invoke("status")).rejects.toThrow("not connected"),
+        expect(invoke("invites")).rejects.toThrow("Attach an identity"),
+      ]),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("read-only commands blocked")), 1_000)),
+    ]);
+    expect(notices.slice(beforeReads)).toHaveLength(2);
+    expect(notices.slice(beforeReads).some((notice) => notice.includes("Concord identities"))).toBe(true);
     await cleanup?.();
     cleanup = undefined;
     expect(await cancelled).toBe(true);

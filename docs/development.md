@@ -1,0 +1,57 @@
+# Development
+
+This is a Bun-native OpenCode V2 plugin. The package exports TypeScript directly: server (`.`), terminal UI
+(`./tui`), and shared status RPC (`./rpc`). There is no emitted build.
+
+```sh
+bun install
+bun run check
+bun test
+bun run format:check
+```
+
+Tests use fake daemons and local Unix sockets; they do not need an identity or live relays.
+
+## Local setup
+
+When developing inside this repository, configure `"package": "./dev-loader"` instead of `"."`.
+OpenCode watches the plugin directory even when files are Git-excluded; watching the repository root
+while daemon data lives under it can trigger reload loops.
+
+Set `binary` to an installed Concord executable or a local wrapper. A source-checkout wrapper may use:
+
+```sh
+#!/bin/sh
+set -eu
+exec deno run --config "$CONCORD_SOURCE/deno.json" \
+  --allow-read --allow-write --allow-env --allow-net --allow-sys --allow-run \
+  "$CONCORD_SOURCE/cli/main.ts" "$@"
+```
+
+Set `CONCORD_SOURCE` in the OpenCode service environment and make the wrapper executable.
+Keep machine-specific configuration and identity data untracked. Run `/reload` after switching loaders.
+
+## Layout
+
+- `src/index.ts`: server commands and tools.
+- `src/tui.tsx`, `src/status-rpc.ts`: identity manager, sidebar, and status contract.
+- `src/identity-manager.ts`, `src/registry.ts`, `src/runtime.ts`: assignments and cross-location coordination.
+- `src/bridge.ts`, `src/community.ts`: watches, delivery, routing, and joining.
+- `src/backend.ts`, `src/rpc.ts`: daemon bootstrap, leases, and socket RPC.
+- `src/owners.ts`: owner public-key validation.
+
+The daemon owns protocol state, keys, and relay I/O. Avoid importing its implementation into this package.
+
+## Release preparation
+
+Publication is blocked on the upstream Concord release. Once it ships, pin the minimum supported version
+in the installation guide and validate against that released executable rather than only a source checkout.
+
+1. Choose the package license and add its license file; confirm the registry name and version.
+2. Set repository metadata when the public remote exists.
+3. Run the checks above and inspect `npm pack --dry-run`.
+4. Test the packed package in a clean OpenCode installation, including the terminal UI.
+5. Publish only after checking the artifact contains no local config, identity data, or secrets.
+
+The package file allowlist includes source, documentation, and TypeScript configuration.
+No live daemon restart, registry publication, or Git push is part of these checks.

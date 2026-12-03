@@ -1,26 +1,45 @@
 {
   "name": "opencode-concord",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Connect OpenCode sessions to Concord communities.",
+  "files": [
+    "src",
+    "docs",
+    "tsconfig.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./rpc": "./src/status-rpc.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "bun test",
-    "format": "prettier --write src dev-loader tests README.md CHANGELOG.md AGENTS.md *.json",
-    "format:check": "prettier --check src dev-loader tests README.md CHANGELOG.md AGENTS.md *.json"
+    "format": "prettier --write src dev-loader tests docs README.md CHANGELOG.md AGENTS.md *.json",
+    "format:check": "prettier --check src dev-loader tests docs README.md CHANGELOG.md AGENTS.md *.json"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3",
+    "@scure/base": "^2.4.0",
     "proper-lockfile": "^4.1.2"
   },
   "devDependencies": {
+    "@opencode/theme": "2.4.3",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
+    "solid-js": "^1.9.0",
     "@types/bun": "^1.3.0",
     "@types/proper-lockfile": "^4.1.4",
     "prettier": "^3.10.1",
     "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
   }
 }
