@@ -48,11 +48,13 @@ The minimum supported Concord CLI is 0.4.0 (`MIN_CONCORD_VERSION` in `src/backen
 guide). Validate against that released executable, not only a source checkout, and raise the pin together with
 the test fakes when the plugin starts relying on newer daemon RPC.
 
-1. Choose the package license and add its license file; confirm the registry name and version.
-2. Set repository metadata when the public remote exists.
-3. Run the checks above and inspect `npm pack --dry-run`.
-4. Test the packed package in a clean OpenCode installation, including the terminal UI.
-5. Publish only after checking the artifact contains no local config, identity data, or secrets.
+The package is published to npm as `opencode-concord` under the MIT license, from source with no build step.
+
+1. Move the `Unreleased` CHANGELOG entries under the new version and set `version` in `package.json` and the
+   version in the installation guide's plugin example.
+2. Run the checks above (`prepublishOnly` repeats them on `npm publish`) and inspect `npm pack --dry-run`.
+3. Test the packed package in a clean OpenCode installation, including the terminal UI.
+4. Publish with `npm publish` only after checking the artifact contains no local config, identity data, or secrets.
 
 The package file allowlist includes source, documentation, and TypeScript configuration.
 No live daemon restart, registry publication, or Git push is part of these checks.

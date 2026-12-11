@@ -32,15 +32,14 @@ community hosted on such a relay, allow the host first with Concord's own config
 
 ## Load the plugin
 
-Before the first registry release, use a local checkout. Add this to `opencode.json` or `opencode.jsonc`,
-adjusting the relative path:
+Add the package to `opencode.json` or `opencode.jsonc`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "./opencode-concord",
+      "package": "opencode-concord@0.1.0",
       "options": {
         "binary": "concord"
       }
@@ -49,8 +48,9 @@ adjusting the relative path:
 }
 ```
 
-Run `bun install` in the checkout first. After a registry release, replace the package path with
-`opencode-concord@<version>`. One plugin entry loads both the server integration and terminal UI.
+OpenCode installs the package from npm. One plugin entry loads both the server integration and terminal UI.
+To run from a local checkout instead, run `bun install` in it and set `package` to its relative path
+(for example `"./opencode-concord"`).
 
 For use across projects, configure it in `~/.config/opencode/opencode.json`
 (or `$XDG_CONFIG_HOME/opencode/opencode.json`) using a package name or a path that resolves from that location.

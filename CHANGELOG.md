@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.0
+
+Initial release.
+
 - Require the Concord CLI 0.4.0 (`@applesauce/concord-cli`) and document installing it from JSR or the pinned
   GitHub release; `/concord status` shows the daemon version and warns about older daemons.
 - Pass the identity's public key to `watch` so a daemon signing with another key never resumes its cursor, and

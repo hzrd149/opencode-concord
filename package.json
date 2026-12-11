@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Connect OpenCode sessions to Concord communities.",
+  "license": "MIT",
+  "author": "hzrd149",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "concord",
+    "nostr",
+    "agents"
+  ],
   "files": [
     "src",
     "docs",
@@ -20,7 +29,8 @@
     "check": "tsc --noEmit",
     "test": "bun test",
     "format": "prettier --write src dev-loader tests docs README.md CHANGELOG.md AGENTS.md *.json",
-    "format:check": "prettier --check src dev-loader tests docs README.md CHANGELOG.md AGENTS.md *.json"
+    "format:check": "prettier --check src dev-loader tests docs README.md CHANGELOG.md AGENTS.md *.json",
+    "prepublishOnly": "bun run check && bun test && bun run format:check"
   },
   "dependencies": {
     "@opencode/plugin": "2.5.1",
@@ -41,5 +51,8 @@
     "@opentui/core": ">=0.8.0",
     "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
