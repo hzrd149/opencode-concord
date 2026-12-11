@@ -5,6 +5,11 @@
   "description": "Connect OpenCode sessions to Concord communities.",
   "license": "MIT",
   "author": "hzrd149",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hzrd149/opencode-concord.git"
+  },
+  "homepage": "https://github.com/hzrd149/opencode-concord#readme",
   "keywords": [
     "opencode",
     "opencode-plugin",
