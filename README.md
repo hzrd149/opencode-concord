@@ -20,7 +20,7 @@ Closing the terminal does not stop delivery while the server and plugin remain a
 Release preparation is in progress. Publishing this plugin is blocked on the upstream Concord release
 that provides the required daemon API; until then, use compatible source checkouts.
 
-Requires **OpenCode V2** compatible with `@opencode/plugin` **2.4.3**, **Bun**, and a recent
+Requires **OpenCode V2** compatible with `@opencode/plugin` **2.5.1**, **Bun**, and a recent
 **Concord executable**. Supported on Linux and macOS.
 
 1. Follow [Installation](docs/installation.md) to load the plugin and configure Concord.

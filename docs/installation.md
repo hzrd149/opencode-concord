@@ -5,7 +5,7 @@
 The first plugin release is waiting on the upstream Concord release. A minimum supported Concord version
 will be pinned and tested when that release is available; current development uses compatible source checkouts.
 
-- OpenCode V2 compatible with `@opencode/plugin` 2.4.3.
+- OpenCode V2 compatible with `@opencode/plugin` 2.5.1.
 - Bun, Linux or macOS, and a recent Concord executable with daemon RPC support.
 - Concord must support `watch`, `message.show`, `message.reply`, and `message.react`, plus
   identity, channel, and invitation operations. The plugin does not install Concord.
