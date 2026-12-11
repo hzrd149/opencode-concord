@@ -11,7 +11,7 @@ Initial release.
 - Pass the identity's public key to `watch` so a daemon signing with another key never resumes its cursor, and
   reconnect when Concord 0.4.0 ends a watch after replacing its client or signer.
 - Describe incoming message attachments (type, size, dimensions, alt text) in prompts without URLs or keys.
-- Update `@opencode/plugin` and `@opencode/theme` to 2.5.1 and align `@opentui/*` development pins with OpenCode.
+- Update `@opencode/plugin` and `@opencode/theme` to 2.5.1 and `@opentui/*` development pins to 0.9.17.
 
 - Add a global identity registry, cross-folder ownership listing, and create/use/switch/rename/transfer controls.
 - Preserve identity/community checkpoints across reattachment and migrate existing identity directories in place.

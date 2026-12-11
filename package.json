@@ -39,8 +39,8 @@
   },
   "devDependencies": {
     "@opencode/theme": "2.5.1",
-    "@opentui/core": "0.9.13",
-    "@opentui/solid": "0.9.13",
+    "@opentui/core": "0.9.17",
+    "@opentui/solid": "0.9.17",
     "@types/bun": "^1.4.5",
     "@types/proper-lockfile": "^4.1.4",
     "prettier": "^3.10.2",
