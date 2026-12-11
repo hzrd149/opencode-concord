@@ -52,6 +52,11 @@ async function fixture() {
           await writeFile(join(dir, "signer.json"), "{}");
         }
         if (request.method === "watch") {
+          // Concord 0.4.0 ends a watch, without resuming it, when the daemon signs as someone else.
+          if (request.params.signer && request.params.signer !== result.pubkey) {
+            socket.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: null }) + "\n");
+            return;
+          }
           watches.push(socket);
           socket.write('{"method":"stream","params":{"id":1,"data":{"type":"ready"}}}\n');
           return;
@@ -61,8 +66,11 @@ async function fixture() {
           return;
         }
         const results: Record<string, unknown> = {
-          "signer.status": provisioned ? { type: "key", pubkey } : { type: "none" },
-          "signer.setKey": { pubkey },
+          "signer.status": provisioned
+            ? { type: "key", state: "ready", pubkey: result.pubkey }
+            : { type: "none", state: "none" },
+          "signer.setKey": { type: "key", state: "ready", pubkey: result.pubkey },
+          "daemon.status": { version: "0.4.0" },
           "daemon.source": { state: "current" },
           "community.info": { id: request.params.community === "Team2" ? "community2" : "community" },
           "channel.list": [{ id: "channel", name: "general", accessible: true, view: "chat" }],
@@ -80,6 +88,10 @@ async function fixture() {
       watches,
       emit(event: unknown) {
         watches.at(-1)!.write(JSON.stringify({ method: "stream", params: { id: 1, data: event } }) + "\n");
+      },
+      /** End the latest watch the way Concord 0.4.0 does when it replaces its client or signer. */
+      endWatch() {
+        watches.at(-1)!.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: null }) + "\n");
       },
       async close() {
         for (const socket of sockets) socket.destroy();
@@ -614,6 +626,49 @@ test("explicit transfer fences the old session and attaches the identity in the 
     await b.send();
     await a.close();
     await b.send();
+  } finally {
+    await f.close();
+  }
+});
+
+test("watch carries the identity signer and resumes its cursor after the daemon replaces its client", async () => {
+  const f = await fixture();
+  try {
+    const daemon = await f.daemon("builder");
+    const a = await f.setup("project-a", "ses_a", { builder: { dataDir: daemon.dir } });
+    await a.invoke("connect Team --identity builder");
+    await until(() => daemon.watches.length === 1);
+    expect(daemon.calls.filter((call) => call.method === "watch").at(-1).params.signer).toBe(daemon.pubkey);
+    const eventID = "d".repeat(64);
+    daemon.emit({ type: "seen", id: eventID, createdAt: Math.floor(Date.now() / 1000) });
+    await until(() => f.data.get("binding/ses_a")?.delivered.some(([id]: [string, number]) => id === eventID));
+    daemon.endWatch();
+    await until(() => daemon.watches.length === 2);
+    const resumed = daemon.calls.filter((call) => call.method === "watch").at(-1);
+    expect(resumed.params).toMatchObject({ signer: daemon.pubkey, since: f.data.get("binding/ses_a").since });
+    expect(resumed.params.skip).toContain(eventID);
+    await a.send();
+  } finally {
+    await f.close();
+  }
+});
+
+test("a daemon that signs with another key holds delivery instead of resuming the cursor", async () => {
+  const f = await fixture();
+  try {
+    const daemon = await f.daemon("builder");
+    const a = await f.setup("project-a", "ses_a", { builder: { dataDir: daemon.dir } });
+    await a.invoke("connect Team --identity builder");
+    await until(() => daemon.watches.length === 1);
+    const checks = daemon.calls.filter((call) => call.method === "signer.status").length;
+    daemon.pubkey = "c".repeat(64);
+    daemon.endWatch();
+    await until(() => daemon.calls.filter((call) => call.method === "signer.status").length > checks);
+    await delay(50);
+    await a.invoke("status");
+    expect(a.notices.at(-1)).toContain("different key than this identity");
+    expect(daemon.watches).toHaveLength(1);
+    expect(daemon.calls.some((call) => call.method === "signer.setKey")).toBe(false);
   } finally {
     await f.close();
   }

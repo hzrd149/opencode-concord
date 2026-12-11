@@ -6,20 +6,20 @@ Run `/concord` to open the identity manager; `/concord help` opens command help.
 The manager works from the home screen too: creating an identity there opens a session first.
 Creation alone does not attach the identity or join a community.
 
-| Command                                               | Action                                                              |
-| ----------------------------------------------------- | ------------------------------------------------------------------- |
-| `identity create "Name"`                              | Create a persistent identity.                                       |
-| `identity rename <identity> "Name"`                   | Change its management label.                                        |
-| `identities`                                          | List identities and their session assignments.                      |
-| `use <identity> [community]`                          | Attach an available identity.                                       |
-| `switch <identity> [community]`                       | Replace this session's attachment.                                  |
-| `transfer <identity> --from <session-id> [community]` | Explicitly move an assignment from another session.                 |
-| `join <invite-link-or-community>`                     | Join by link or select an existing membership.                      |
-| `invites` / `accept-invite <id>`                      | List or accept direct invitations.                                  |
-| `nickname "Name"`                                     | Change the selected community's nickname.                           |
-| `pause` / `resume`                                    | Stop or restart delivery, retaining the assignment.                 |
-| `disconnect`                                          | Detach, retaining keys, memberships, and checkpoints.               |
-| `status`                                              | Show connection details, catch-up warnings, and daemon code status. |
+| Command                                               | Action                                                                       |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `identity create "Name"`                              | Create a persistent identity.                                                |
+| `identity rename <identity> "Name"`                   | Change its management label.                                                 |
+| `identities`                                          | List identities and their session assignments.                               |
+| `use <identity> [community]`                          | Attach an available identity.                                                |
+| `switch <identity> [community]`                       | Replace this session's attachment.                                           |
+| `transfer <identity> --from <session-id> [community]` | Explicitly move an assignment from another session.                          |
+| `join <invite-link-or-community>`                     | Join by link or select an existing membership.                               |
+| `invites` / `accept-invite <id>`                      | List or accept direct invitations.                                           |
+| `nickname "Name"`                                     | Change the selected community's nickname.                                    |
+| `pause` / `resume`                                    | Stop or restart delivery, retaining the assignment.                          |
+| `disconnect`                                          | Detach, retaining keys, memberships, and checkpoints.                        |
+| `status`                                              | Show connection details, catch-up warnings, daemon version, and code status. |
 
 Prefix each command with `/concord`. Quote names containing spaces.
 Select identities by stable ID, unique label, or configured alias. Labels and community nicknames are separate.

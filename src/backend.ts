@@ -3,6 +3,22 @@ import { join } from "node:path";
 import { lock } from "proper-lockfile";
 import { ConcordRpc } from "./rpc.ts";
 
+/** Oldest released Concord CLI whose daemon RPC this plugin is tested against. */
+export const MIN_CONCORD_VERSION = "0.4.0";
+
+/** Describe a daemon's reported version, flagging releases older than the supported minimum. */
+export function describeVersion(version: unknown): string {
+  if (typeof version !== "string" || !version) return "Daemon version: unknown";
+  const parse = (value: string) => /^(\d+)\.(\d+)\.(\d+)/.exec(value)?.slice(1).map(Number);
+  const actual = parse(version);
+  const minimum = parse(MIN_CONCORD_VERSION)!;
+  const older =
+    actual !== undefined && (actual[0]! - minimum[0]! || actual[1]! - minimum[1]! || actual[2]! - minimum[2]!) < 0;
+  return older
+    ? `Daemon version: ${version} — older than the supported ${MIN_CONCORD_VERSION}; update Concord and restart this identity's daemon.`
+    : `Daemon version: ${version}`;
+}
+
 /** Bootstrap via an executable; all normal operations use the socket directly. */
 export async function startDaemon(binary: string, dataDir: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();

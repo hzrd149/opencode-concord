@@ -2,16 +2,33 @@
 
 ## Requirements
 
-The first plugin release is waiting on the upstream Concord release. A minimum supported Concord version
-will be pinned and tested when that release is available; current development uses compatible source checkouts.
-
 - OpenCode V2 compatible with `@opencode/plugin` 2.5.1.
-- Bun, Linux or macOS, and a recent Concord executable with daemon RPC support.
-- Concord must support `watch`, `message.show`, `message.reply`, and `message.react`, plus
-  identity, channel, and invitation operations. The plugin does not install Concord.
+- Bun, and Linux or macOS.
+- The Concord CLI `@applesauce/concord-cli` **0.4.0 or newer**. The plugin does not install Concord.
 
-See the [Concord implementation](https://github.com/hzrd149/applesauce-concord) for CLI setup.
-The daemon API is currently an internal adapter contract, not a version-negotiated SDK.
+## Install Concord
+
+Install one release of the `concord` command. From JSR (requires Deno):
+
+```sh
+deno install -g -A --no-config --no-lock -n concord jsr:@applesauce/concord-cli@0.4.0
+```
+
+Or install the native binary from the GitHub release, pinning both the installer and the binary:
+
+```sh
+tag=v0.4.0
+curl -fsSL "https://github.com/hzrd149/applesauce-concord/releases/download/$tag/install.sh" | CONCORD_VERSION="$tag" sh
+```
+
+Run `concord --version` to check it. See the
+[Concord command line guide](https://github.com/hzrd149/applesauce-concord/blob/v0.4.0/docs/guide/cli.md) for other
+install methods and `concord update`. `/concord status` shows the daemon's version and warns when it is older than
+0.4.0. The daemon RPC is an adapter contract tested against the pinned release, not a version-negotiated SDK.
+
+Concord 0.4.0 refuses relays and media servers on `localhost` or private networks by default. To join a
+community hosted on such a relay, allow the host first with Concord's own configuration, for example
+`concord --data-dir <identity directory> config set allow-hosts localhost`.
 
 ## Load the plugin
 
@@ -100,8 +117,11 @@ are discussion-only.
 Back up identity directories and the registry. The daemon stores signer secrets; plugin state contains
 assignments, delivery checkpoints, and reply routes. Disconnecting does not delete keys or community memberships.
 
-`/concord status` reports daemon code information when supported. Updating the plugin does not restart daemons.
-If Concord reports stale code, restart the appropriate identity's daemon using Concord's own tooling.
+`/concord status` reports the daemon version and code information. Updating the plugin or Concord does not restart
+daemons. After `concord update`, or if Concord reports stale code, restart each identity's daemon with Concord's own
+tooling, for example `concord --data-dir <identity directory> daemon restart`. A watch the daemon ends after replacing
+its signer or client reconnects automatically; if the daemon now signs with a different key, delivery stops with an
+error until the identity's original signer is restored.
 Never remove identity keys or locks to repair a connection.
 
 For an in-repository checkout with local daemon data, use the narrow loader described in

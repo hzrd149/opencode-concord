@@ -44,8 +44,9 @@ The daemon owns protocol state, keys, and relay I/O. Avoid importing its impleme
 
 ## Release preparation
 
-Publication is blocked on the upstream Concord release. Once it ships, pin the minimum supported version
-in the installation guide and validate against that released executable rather than only a source checkout.
+The minimum supported Concord CLI is 0.4.0 (`MIN_CONCORD_VERSION` in `src/backend.ts`, pinned in the installation
+guide). Validate against that released executable, not only a source checkout, and raise the pin together with
+the test fakes when the plugin starts relying on newer daemon RPC.
 
 1. Choose the package license and add its license file; confirm the registry name and version.
 2. Set repository metadata when the public remote exists.

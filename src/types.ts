@@ -71,7 +71,32 @@ export interface MessageEvent {
     kind?: number;
     subject?: string;
     replyTo?: string;
+    /** Concord 0.4.0+: encrypted file attachments, described without their decryption keys. */
+    attachments?: unknown[];
   };
+}
+
+/** Attachment metadata safe to show an agent; malformed daemon rows are dropped rather than failing delivery. */
+export function attachmentSummaries(attachments: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(attachments)) return;
+  const summaries = attachments.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    if (!Number.isSafeInteger(row.index)) return [];
+    const pick = (key: string, type: "string" | "number" | "boolean") =>
+      typeof row[key] === type ? { [key]: row[key] } : {};
+    return [
+      {
+        index: row.index,
+        ...pick("type", "string"),
+        ...pick("size", "number"),
+        ...pick("dim", "string"),
+        ...pick("alt", "string"),
+        ...pick("encrypted", "boolean"),
+      },
+    ];
+  });
+  return summaries.length ? summaries : undefined;
 }
 
 export function isMessage(value: unknown): value is MessageEvent {
@@ -137,6 +162,7 @@ export function promptFor(
       authorName: event.message.authorName,
       thread: event.message.thread,
       content: event.message.content,
+      attachments: attachmentSummaries(event.message.attachments),
     }),
   ].join("\n");
 }

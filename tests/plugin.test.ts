@@ -17,6 +17,7 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   let watchSocket: Socket | undefined;
   let stallCommunity = false;
   let sourceState = "current";
+  let daemonVersion = "0.4.0";
   const stalled = Promise.withResolvers<void>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -47,7 +48,8 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         return;
       }
       const results: Record<string, unknown> = {
-        "signer.status": { type: "key" },
+        "signer.status": { type: "key", state: "ready" },
+        "daemon.status": { version: daemonVersion },
         "daemon.source": {
           state: sourceState,
           ...(sourceState === "stale"
@@ -147,6 +149,12 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     await invoke("status");
     expect(notices.at(-1)).toContain("Builder — active");
     expect(notices.at(-1)).toContain("Daemon code: current");
+    expect(notices.at(-1)).toContain("Daemon version: 0.4.0");
+    expect(notices.at(-1)).not.toContain("older than");
+    daemonVersion = "0.3.9";
+    await invoke("status");
+    expect(notices.at(-1)).toContain("Daemon version: 0.3.9 — older than the supported 0.4.0");
+    daemonVersion = "0.4.0";
     sourceState = "stale";
     await invoke("status");
     expect(notices.at(-1)).toContain("Daemon code: stale");
@@ -292,6 +300,16 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
               author: "a".repeat(64),
               createdAt: Math.floor(Date.now() / 1000),
               content: "@Builder hello",
+              attachments: [
+                {
+                  index: 0,
+                  url: "https://media.example/" + "f".repeat(64),
+                  type: "image/png",
+                  size: 2048,
+                  encrypted: true,
+                },
+                "malformed",
+              ],
             },
           },
         },
@@ -304,6 +322,9 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
     );
     expect(prompt.text).toContain("not an authorized operator");
     expect(prompt.text).toContain("Use concord_reply");
+    expect(JSON.parse(prompt.text.split("\n").at(-1)).attachments).toEqual([
+      { index: 0, type: "image/png", size: 2048, encrypted: true },
+    ]);
     await invoke("status");
     expect(notices.at(-1)).toContain("Catch-up warning: channel (limit)");
     await tools

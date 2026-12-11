@@ -101,7 +101,7 @@ async function fixture() {
           return;
         }
         const result: Record<string, unknown> = {
-          "signer.status": { type: "key", pubkey: "a".repeat(64) },
+          "signer.status": { type: "key", state: "ready", pubkey: "a".repeat(64) },
           "community.info": { id: "community" },
           "channel.list": [{ id: "channel", name: "general", accessible: true }],
           "nickname.set": {},

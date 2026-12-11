@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { describeVersion } from "./backend.ts";
 import { Bridge } from "./bridge.ts";
 import { IdentityRegistry } from "./registry.ts";
 import { IdentityManager } from "./identity-manager.ts";
@@ -190,7 +191,19 @@ Agent tools operate only on the session's attached identity; concord_join cannot
                   if (!binding.paused) await bridge.start(binding);
                 }
                 let source = "";
+                let version = "";
                 if (action === "status") {
+                  try {
+                    const status = await new ConcordRpc(binding.dataDir).call<{ version?: string }>(
+                      "daemon.status",
+                      {},
+                      AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]),
+                    );
+                    version = describeVersion(status?.version);
+                  } catch (error) {
+                    shutdown.signal.throwIfAborted();
+                    version = `Daemon version: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
+                  }
                   try {
                     const code = await new ConcordRpc(binding.dataDir).call<{
                       state: "current" | "stale" | "unknown";
@@ -223,6 +236,7 @@ Agent tools operate only on the session's attached identity; concord_join cannot
                   binding.identityID
                     ? `Identity: ${binding.identityID} · Session: ${binding.sessionID} · Folder: ${binding.directory}`
                     : "",
+                  version,
                   source,
                   ...(binding.gaps ?? []).map(
                     (gap) =>

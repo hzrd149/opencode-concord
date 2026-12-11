@@ -286,9 +286,20 @@ export class Bridge {
           await startDaemon(this.binary, binding.dataDir, abort.signal);
           abort.signal.throwIfAborted();
           await this.assertLocation(binding.sessionID, abort.signal);
+          // The registry rejects a daemon that now signs as another key, so a cursor never crosses identities.
+          let signer: string | undefined;
           if (binding.identityID && this.registry) {
-            const signer = await rpc.call<{ pubkey?: string }>("signer.status", {}, abort.signal);
-            await this.registry.register({ dataDir: binding.dataDir, label: binding.name, pubkey: signer.pubkey });
+            const status = await rpc.call<{ pubkey?: string }>("signer.status", {}, abort.signal);
+            const identity = await this.registry
+              .register({ dataDir: binding.dataDir, label: binding.name, pubkey: status.pubkey })
+              .catch((error: unknown) => {
+                if (error instanceof Error && error.message === "Identity pubkey mismatch")
+                  throw new Error(
+                    "Concord daemon now signs with a different key than this identity; delivery is held until its signer is restored.",
+                  );
+                throw error;
+              });
+            signer = identity.pubkey;
           }
           if (!binding.community) {
             this.errors.delete(binding.sessionID);
@@ -314,6 +325,8 @@ export class Bridge {
               self: false,
               since: binding.since,
               skip: binding.delivered.map(([id]) => id),
+              // Concord 0.4.0 ends the stream instead of resuming under a different signer.
+              ...(signer ? { signer } : {}),
             },
             abort.signal,
           )) {
@@ -326,6 +339,8 @@ export class Bridge {
             await this.observe(binding, event, rpc, abort.signal, views, catchingUp);
             if (isReady(event)) catchingUp = false;
           }
+          // The daemon ends a watch when it replaces its client or signer; reconnect and resume from the cursor.
+          if (!abort.signal.aborted) await delay(500, undefined, { signal: abort.signal }).catch(() => {});
         } catch (error) {
           if (abort.signal.aborted) break;
           if (error instanceof Error && "code" in error && error.code === "SESSION_MOVED") {

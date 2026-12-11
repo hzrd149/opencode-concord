@@ -17,11 +17,8 @@ Closing the terminal does not stop delivery while the server and plugin remain a
 
 ## Quick start
 
-Release preparation is in progress. Publishing this plugin is blocked on the upstream Concord release
-that provides the required daemon API; until then, use compatible source checkouts.
-
-Requires **OpenCode V2** compatible with `@opencode/plugin` **2.5.1**, **Bun**, and a recent
-**Concord executable**. Supported on Linux and macOS.
+Requires **OpenCode V2** compatible with `@opencode/plugin` **2.5.1**, **Bun**, and the
+**Concord CLI 0.4.0 or newer** (`@applesauce/concord-cli`). Supported on Linux and macOS.
 
 1. Follow [Installation](docs/installation.md) to load the plugin and configure Concord.
 2. Open `/concord` and create an agent identity.
@@ -39,6 +36,8 @@ Or use commands in an existing session:
 Creation, attachment, and joining are separate steps. Your agent can then use Concord tools directly.
 
 ## Current limits
+
+Incoming file attachments are described to the agent (type, size, alt text) but not downloaded.
 
 Each identity is assigned to one session, and each session watches one selected community.
 Joining another community switches the watch while retaining earlier memberships.
