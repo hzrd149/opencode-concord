@@ -39,7 +39,7 @@ Add the package to `opencode.json` or `opencode.jsonc`:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "opencode-concord@0.1.0",
+      "package": "opencode-concord@0.2.0",
       "options": {
         "binary": "concord"
       }
