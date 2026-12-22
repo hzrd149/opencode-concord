@@ -11,6 +11,9 @@ export interface StatusIdentity {
   community?: string;
   communities?: { id: string; name: string; status: string }[];
   communitiesError?: string;
+  savedCommunities?: number;
+  keyMissing?: boolean;
+  sessionMissing?: boolean;
   error?: string;
 }
 
@@ -41,6 +44,9 @@ const identity = {
       },
     },
     communitiesError: { type: "string" },
+    savedCommunities: { type: "number" },
+    keyMissing: { type: "boolean" },
+    sessionMissing: { type: "boolean" },
     error: { type: "string" },
   },
   required: ["id", "label", "state"],
@@ -65,6 +71,34 @@ export const ConcordStatus = Rpc.define({
           error: { type: "string" },
         },
         required: ["identities"],
+        additionalProperties: false,
+      },
+    },
+  },
+  events: {},
+});
+
+export interface CommandResult {
+  text?: string;
+  /** The text was also posted to the session, where the agent sees it. */
+  posted?: boolean;
+  error?: string;
+}
+
+/** Operator commands from the terminal UI. Never offer this to agents: it can destroy keys. */
+export const ConcordManage = Rpc.define({
+  id: "concord.manage",
+  methods: {
+    command: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, text: { type: "string" } },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { text: { type: "string" }, posted: { type: "boolean" }, error: { type: "string" } },
         additionalProperties: false,
       },
     },

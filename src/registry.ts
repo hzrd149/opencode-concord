@@ -166,7 +166,30 @@ export class IdentityRegistry {
     if (!label.trim()) throw new Error("Identity label must not be empty");
     return this.transaction(true, (data) => {
       const identity = this.require(data, id);
+      if (data.identities.some((other) => other !== identity && other.label === label))
+        throw new Error(`Another identity is already labeled ${label}.`);
       identity.label = label;
+      return identity;
+    });
+  }
+
+  /** Drop an unattached identity's entry and checkpoints. Its data directory is the caller's concern. */
+  remove(id: string): Promise<void> {
+    return this.transaction(true, (data) => {
+      const index = data.identities.findIndex((identity) => identity.id === id);
+      if (index < 0) throw new Error(`Unknown identity: ${id}`);
+      if (data.identities[index]!.attachment) throw new Error("Identity was attached again; it was not removed.");
+      data.identities.splice(index, 1);
+    });
+  }
+
+  /** Check a running daemon's key against the registered one. Never registers: a forgotten identity stays forgotten. */
+  confirmSigner(id: string, pubkey: string | undefined): Promise<Identity> {
+    return this.transaction(true, (data) => {
+      const identity = this.require(data, id);
+      if (identity.pubkey && identity.pubkey !== pubkey) throw new Error("Identity pubkey mismatch");
+      if (pubkey && !/^[a-f0-9]{64}$/.test(pubkey)) throw new Error("Identity pubkey must be a hex public key");
+      if (pubkey) identity.pubkey = pubkey;
       return identity;
     });
   }
@@ -209,8 +232,8 @@ export class IdentityRegistry {
   /** Idempotent cleanup must never detach a successor's assignment. */
   release(id: string, generation: string): Promise<boolean> {
     return this.transaction(true, (data) => {
-      const identity = this.require(data, id);
-      if (identity.attachment?.generation !== generation) return false;
+      const identity = data.identities.find((item) => item.id === id);
+      if (!identity?.attachment || identity.attachment.generation !== generation) return false;
       delete identity.attachment;
       return true;
     });

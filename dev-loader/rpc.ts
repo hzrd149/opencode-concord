@@ -1,1 +1,1 @@
-export { ConcordStatus } from "../src/status-rpc.ts";
+export { ConcordManage, ConcordStatus } from "../src/status-rpc.ts";

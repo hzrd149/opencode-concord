@@ -79,6 +79,12 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
   await new Promise<void>((resolve) => server.listen(socketPath(dir), resolve));
   const data = new Map<string, any>();
   let command: any;
+  const rpc = {
+    register: async (_definition: unknown, handlers: any) => {
+      command = handlers.command ?? command;
+      return {};
+    },
+  };
   const tools = new Map<string, any>();
   const admitted = Promise.withResolvers<any>();
   const notices: string[] = [];
@@ -105,21 +111,11 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
         entries: [...data].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
       }),
     },
-    command: {
-      transform: async (fn: any) =>
-        fn({
-          add: (value: any) => {
-            command = value;
-          },
-        }),
-    },
     tool: { transform: async (fn: any) => fn({ add: (value: any) => tools.set(value.name, value) }) },
-    rpc: { register: async () => ({}) },
+    rpc,
     session: {
       get: async () => ({ id: "ses_test", title: "Test agent", location: { directory: dir } }),
-      synthetic: async ({ text }: { text: string }) => {
-        notices.push(text);
-      },
+      synthetic: async () => {},
       prompt: async (prompt: unknown) => {
         admitted.resolve(prompt);
       },
@@ -130,7 +126,11 @@ test("plugin connects, admits a watch event, routes reply, restores and disconne
       },
     },
   } as unknown as Context;
-  const invoke = (text: string) => command.execute({ sessionID: "ses_test", prompt: { text }, delivery: "queue" });
+  const invoke = async (text: string) => {
+    const result = await command({ sessionID: "ses_test", text });
+    if (result.error) throw new Error(result.error);
+    notices.push(result.text);
+  };
   try {
     cleanup = await plugin.setup(ctx);
     await invoke("help");

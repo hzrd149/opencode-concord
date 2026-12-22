@@ -50,8 +50,16 @@ export async function claimIdentity(
   dataDir: string,
   compromised: (error: Error) => void,
 ): Promise<() => Promise<void>> {
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  return await lock(dataDir, { realpath: true, stale: 30_000, update: 10_000, onCompromised: compromised });
+  try {
+    return await lock(dataDir, { realpath: true, stale: 30_000, update: 10_000, onCompromised: compromised });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Never recreate a missing directory: it would look like an identity that lost its key.
+    if (code === "ENOENT") throw new Error("This identity's data directory is missing.", { cause: error });
+    if (code === "ELOCKED")
+      throw new Error("This identity is in use by another controller. Disconnect it there first.", { cause: error });
+    throw error;
+  }
 }
 
 /** Only provision a key in a directory this operation created exclusively. */

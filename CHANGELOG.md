@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Detach, forget, or permanently delete identities from `/concord`, including from the home screen.
+- Show a single `/concord` entry in the slash menu; the command is now available in the terminal UI only.
+- Fix transfer failing when the identity's daemon is stopped.
+- Fix disconnect reporting success without releasing an identity whose session moved, and offer to reattach it.
+- Flag identities whose key is missing instead of showing them as active, and allow releasing them.
+- Refuse duplicate identity labels, and leave nothing behind when creating an identity fails.
+
 ## 0.1.0 - 2026-12-11
 
 Initial release.

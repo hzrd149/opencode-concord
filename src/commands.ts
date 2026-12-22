@@ -84,6 +84,52 @@ export function parseConnect(text: string): ConnectOptions {
   return result;
 }
 
+export type IdentityCommand =
+  | { action: "create"; label: string }
+  | { action: "rename"; identity: string; label: string }
+  | { action: "detach"; identity: string; from: string }
+  | { action: "forget"; identity: string; from?: string }
+  | { action: "delete"; identity: string; from?: string; confirm: string };
+
+export function parseIdentity(text: string): IdentityCommand {
+  const [action, ...args] = words(text);
+  if (action === "create" && args.length === 1) {
+    validateName(args[0]);
+    return { action, label: args[0] };
+  }
+  if (action === "rename" && args.length === 2) {
+    validateName(args[1]);
+    return { action, identity: args[0]!, label: args[1] };
+  }
+  if (action === "detach" || action === "forget" || action === "delete") {
+    const [identity, ...rest] = args;
+    const flags: Record<string, string> = {};
+    for (let i = 0; i < rest.length; i += 2) {
+      const flag = rest[i]!;
+      if (flag !== "--from" && !(flag === "--confirm" && action === "delete"))
+        throw new Error(`Unknown option: ${flag}`);
+      if (flags[flag] !== undefined) throw new Error(`Use ${flag} only once.`);
+      if (!rest[i + 1]) throw new Error(`Supply a value for ${flag}.`);
+      flags[flag] = rest[i + 1]!;
+    }
+    const from = flags["--from"];
+    const confirm = flags["--confirm"];
+    if (identity && action === "detach" && from) return { action, identity, from };
+    if (identity && action === "forget") return { action, identity, from };
+    if (identity && action === "delete" && confirm) return { action, identity, from, confirm };
+    throw new Error(
+      `Use /concord identity ${action} <identity-id> ${
+        {
+          detach: "--from <session-id>",
+          forget: "[--from <session-id>]",
+          delete: '--confirm "Label" [--from <session-id>]',
+        }[action]
+      }.`,
+    );
+  }
+  throw new Error("Use /concord identity create, rename, detach, forget, or delete. See /concord help.");
+}
+
 export function identityOptions(value: unknown, directory: string): IdentityOptions {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new Error("Identity options must be an object.");
@@ -117,6 +163,9 @@ export const help = `Concord commands:
   /concord identities
   /concord identity create "Label"
   /concord identity rename <identity> "Label"
+  /concord identity detach <identity-id> --from <session-id>
+  /concord identity forget <identity-id> [--from <session-id>]
+  /concord identity delete <identity-id> --confirm "Label" [--from <session-id>]
   /concord use <identity> [community]
   /concord switch <identity> [community]
   /concord transfer <identity> --from <session-id> [community]
@@ -133,4 +182,5 @@ Use attaches an available identity; switch replaces this session's attachment af
 Transfer explicitly releases the named source session; it never steals another controller's lease.
 Key creation is explicit: identity create. Use attaches an identity even before joining a community.
 Agents can list direct invites with concord_invites and join/accept with concord_join, using their existing identity.
-Disconnect keeps your identity and community membership.`;
+Disconnect keeps your identity and community membership. Detach does the same for another session's identity.
+Forget removes an identity from the list and keeps its keys on disk. Delete destroys its keys and cannot be undone.`;

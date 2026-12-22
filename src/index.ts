@@ -5,13 +5,21 @@ import { describeVersion } from "./backend.ts";
 import { Bridge } from "./bridge.ts";
 import { IdentityRegistry } from "./registry.ts";
 import { IdentityManager } from "./identity-manager.ts";
-import { ConcordStatus } from "./status-rpc.ts";
+import { ConcordManage, ConcordStatus, type CommandResult } from "./status-rpc.ts";
 import { joinCommunity, listDirectInvites } from "./community.ts";
 import { register, resolve as currentRuntime, unregister, serializeSession } from "./runtime.ts";
 import { ConcordRpc, RpcError } from "./rpc.ts";
 import { readConcord, MAX_READ_LIMIT, type ReadRequest } from "./reads.ts";
 import { parseOwners } from "./owners.ts";
-import { help, identityOptions, parseConnect, validateName, words, type ConnectOptions } from "./commands.ts";
+import {
+  help,
+  identityOptions,
+  parseConnect,
+  parseIdentity,
+  validateName,
+  words,
+  type ConnectOptions,
+} from "./commands.ts";
 
 export default Plugin.define({
   id: "concord",
@@ -50,7 +58,7 @@ export default Plugin.define({
     const manager = new IdentityManager(ctx, bridge, registry, binary, root, defaults, identities, shutdown.signal);
     // Command execution is serialized to prevent overlapping connect/disconnect transactions.
     let commands = Promise.resolve();
-    const reads = new Set<Promise<void>>();
+    const reads = new Set<Promise<unknown>>();
     const events = new AbortController();
     let deleted: Promise<void> = Promise.resolve();
     bridge.onClose = async () => {
@@ -74,194 +82,218 @@ export default Plugin.define({
       });
       const connect = (sessionID: string, input: ConnectOptions) => manager.connect(sessionID, input);
 
-      await ctx.command.transform((editor) => {
-        editor.add({
-          name: "concord",
-          description:
-            "Connect with an invite link; use help for names, identities, channels, and connection controls.",
-          execute: ({ sessionID, prompt }) => {
-            const actionName = /^(\S+)/.exec(prompt.text.trim())?.[1] ?? "identities";
-            const readOnly = ["help", "identities", "status", "invites"].includes(actionName);
-            const execute = async () => {
-              shutdown.signal.throwIfAborted();
-              const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(prompt.text.trim());
-              const action = match?.[1] ?? "identities";
-              const argument = match?.[2] ?? "";
-              let result: string;
-              if (action === "help") {
-                result = help;
-              } else if (action === "identities") {
-                if (argument) throw new Error("identities takes no arguments.");
-                result = await manager.list();
-              } else if (action === "identity") {
-                const args = words(argument);
-                if (args[0] === "create" && args.length === 2) {
-                  validateName(args[1]);
-                  const identity = await manager.create(args[1]);
-                  result = `Created ${identity.label} [${identity.id}]. Public key: ${identity.pubkey ?? "unknown"}.
+      const command = async (text: string, session: string | undefined): Promise<CommandResult> => {
+        const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+        const action = match?.[1] ?? "identities";
+        const argument = match?.[2] ?? "";
+        const readOnly = ["help", "identities", "status", "invites"].includes(action);
+        // These describe or change the identity list itself; everything else acts on one session.
+        const global = ["help", "identities", "identity"].includes(action);
+        if (!global && !session) throw new Error("Open a session to use this Concord command.");
+        const sessionID = session ?? "";
+        const execute = async (): Promise<CommandResult> => {
+          shutdown.signal.throwIfAborted();
+          let result: string;
+          if (action === "help") {
+            result = help;
+          } else if (action === "identities") {
+            if (argument) throw new Error("identities takes no arguments.");
+            result = await manager.list();
+          } else if (action === "identity") {
+            const input = parseIdentity(argument);
+            if (input.action === "create") {
+              const identity = await manager.create(input.label);
+              result = `Created ${identity.label} [${identity.id}]. Public key: ${identity.pubkey ?? "unknown"}.
 This identity is not attached to a session yet.
 Operator: run /concord use ${identity.id} to attach it to this session. No community is required.
 Then join separately with /concord join <invite-link-or-community>, or ask the agent to use concord_join.
 Agent tools operate only on the session's attached identity; concord_join cannot attach or switch identities.`;
-                } else if (args[0] === "rename" && args.length === 3) {
-                  validateName(args[2]);
-                  const identity = await registry.resolve(args[1]!);
-                  await registry.rename(identity.id, args[2]);
-                  result = `Identity ${identity.id} is now labeled ${args[2]}. Community nickname is unchanged.`;
-                } else throw new Error('Use /concord identity create "Label" or identity rename <identity> "Label".');
-              } else if (action === "use" || action === "switch") {
-                const args = words(argument);
-                if (args.length < 1 || args.length > 2)
-                  throw new Error(`Use /concord ${action} <identity> [community].`);
-                result = await manager.connect(
-                  sessionID,
-                  { identity: args[0], community: args[1] ?? "" },
-                  action === "switch",
+            } else if (input.action === "rename") {
+              const identity = await registry.resolve(input.identity);
+              await registry.rename(identity.id, input.label);
+              result = `Identity ${identity.id} is now labeled ${input.label}. Community nickname is unchanged.`;
+            } else if (input.action === "detach") {
+              const identity = await manager.detach(input.identity, input.from, session);
+              result = `Detached ${identity.label} from ${input.from}. Its keys and memberships are kept.`;
+            } else if (input.action === "forget") {
+              const identity = await manager.forget(input.identity, input.from, session);
+              result = `Forgot ${identity.label}. Its keys and data remain in ${identity.dataDir}, and its daemon may still be running.`;
+            } else {
+              const identity = await manager.delete(input.identity, input.confirm, input.from, session);
+              result = `Permanently deleted ${identity.label} and its keys.`;
+            }
+          } else if (action === "use" || action === "switch") {
+            const args = words(argument);
+            if (args.length < 1 || args.length > 2) throw new Error(`Use /concord ${action} <identity> [community].`);
+            result = await manager.connect(
+              sessionID,
+              { identity: args[0], community: args[1] ?? "" },
+              action === "switch",
+            );
+          } else if (action === "transfer") {
+            const args = words(argument);
+            if ((args.length !== 3 && args.length !== 4) || args[1] !== "--from")
+              throw new Error("Use /concord transfer <identity> --from <session-id> [community].");
+            result = await manager.transfer(sessionID, args[0]!, args[2]!, args[3]);
+          } else if (action === "join" || action === "accept-invite") {
+            const args = words(argument);
+            if (args.length !== 1)
+              throw new Error(`Use /concord ${action} <${action === "join" ? "invite-or-community" : "invite-id"}>.`);
+            const input =
+              action === "accept-invite"
+                ? { inviteID: args[0]! }
+                : /^https?:\/\//.test(args[0]!)
+                  ? { url: args[0]! }
+                  : { community: args[0]! };
+            result = JSON.stringify(await joinCommunity(bridge, sessionID, input, shutdown.signal));
+          } else if (action === "invites") {
+            if (argument) throw new Error("invites takes no arguments.");
+            result = JSON.stringify(await listDirectInvites(bridge, sessionID, shutdown.signal));
+          } else if (action === "connect" || action === "new") {
+            const input = parseConnect(argument);
+            if (!input.identity)
+              throw new Error(
+                'Key creation is explicit. Use /concord identity create "Label", then /concord use <identity>. To attach and join together, pass --identity <existing-identity>.',
+              );
+            const target =
+              action === "new"
+                ? (
+                    await ctx.session.create(
+                      {
+                        title: input.name ?? "Concord agent",
+                        location: { directory: ctx.location.directory },
+                      },
+                      { signal: shutdown.signal },
+                    )
+                  ).id
+                : sessionID;
+            try {
+              result = `${await connect(target, input)} Session: ${target}`;
+            } catch (error) {
+              if (action === "new") await ctx.session.remove({ sessionID: target });
+              throw error;
+            }
+          } else if (action === "nickname") {
+            const args = words(argument);
+            if (args.length !== 1) throw new Error('Use /concord nickname "Agent name".');
+            validateName(args[0]);
+            await bridge.nickname(sessionID, args[0], shutdown.signal);
+            result = `Community nickname set to ${args[0]}.`;
+          } else if (action === "disconnect") {
+            if (argument) throw new Error("disconnect takes no arguments.");
+            await manager.disconnect(sessionID);
+            result = "Disconnected. Identity and community membership retained.";
+          } else {
+            if (!["pause", "resume", "status"].includes(action)) throw new Error("Unknown command. Use /concord help.");
+            if (argument) throw new Error(`${action} takes no arguments.`);
+            let binding = await bridge.get(sessionID);
+            if (!binding) throw new Error("Session is not connected. Use /concord connect <invite or community>.");
+            if (action === "pause" || action === "resume") {
+              await bridge.assertLocation(sessionID, shutdown.signal);
+              await bridge.stop(sessionID);
+              // The stopped watcher may have admitted and saved another event while stopping.
+              binding = (await bridge.get(sessionID)) ?? binding;
+              binding.paused = action === "pause";
+              if (binding.identityID && binding.generation)
+                await registry.setPaused(binding.identityID, binding.generation, binding.paused);
+              await bridge.save(binding);
+              if (!binding.paused) await bridge.start(binding);
+            }
+            let source = "";
+            let version = "";
+            if (action === "status") {
+              try {
+                const status = await new ConcordRpc(binding.dataDir).call<{ version?: string }>(
+                  "daemon.status",
+                  {},
+                  AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]),
                 );
-              } else if (action === "transfer") {
-                const args = words(argument);
-                if ((args.length !== 3 && args.length !== 4) || args[1] !== "--from")
-                  throw new Error("Use /concord transfer <identity> --from <session-id> [community].");
-                result = await manager.transfer(sessionID, args[0]!, args[2]!, args[3]);
-              } else if (action === "join" || action === "accept-invite") {
-                const args = words(argument);
-                if (args.length !== 1)
-                  throw new Error(
-                    `Use /concord ${action} <${action === "join" ? "invite-or-community" : "invite-id"}>.`,
-                  );
-                const input =
-                  action === "accept-invite"
-                    ? { inviteID: args[0]! }
-                    : /^https?:\/\//.test(args[0]!)
-                      ? { url: args[0]! }
-                      : { community: args[0]! };
-                result = JSON.stringify(await joinCommunity(bridge, sessionID, input, shutdown.signal));
-              } else if (action === "invites") {
-                if (argument) throw new Error("invites takes no arguments.");
-                result = JSON.stringify(await listDirectInvites(bridge, sessionID, shutdown.signal));
-              } else if (action === "connect" || action === "new") {
-                const input = parseConnect(argument);
-                if (!input.identity)
-                  throw new Error(
-                    'Key creation is explicit. Use /concord identity create "Label", then /concord use <identity>. To attach and join together, pass --identity <existing-identity>.',
-                  );
-                const target =
-                  action === "new"
-                    ? (
-                        await ctx.session.create(
-                          {
-                            title: input.name ?? "Concord agent",
-                            location: { directory: ctx.location.directory },
-                          },
-                          { signal: shutdown.signal },
-                        )
-                      ).id
-                    : sessionID;
-                try {
-                  result = `${await connect(target, input)} Session: ${target}`;
-                } catch (error) {
-                  if (action === "new") await ctx.session.remove({ sessionID: target });
-                  throw error;
-                }
-              } else if (action === "nickname") {
-                const args = words(argument);
-                if (args.length !== 1) throw new Error('Use /concord nickname "Agent name".');
-                validateName(args[0]);
-                await bridge.nickname(sessionID, args[0], shutdown.signal);
-                result = `Community nickname set to ${args[0]}.`;
-              } else if (action === "disconnect") {
-                if (argument) throw new Error("disconnect takes no arguments.");
-                await bridge.disconnect(sessionID);
-                result = "Disconnected. Identity and community membership retained.";
-              } else {
-                if (!["pause", "resume", "status"].includes(action))
-                  throw new Error("Unknown command. Use /concord help.");
-                if (argument) throw new Error(`${action} takes no arguments.`);
-                let binding = await bridge.get(sessionID);
-                if (!binding) throw new Error("Session is not connected. Use /concord connect <invite or community>.");
-                if (action === "pause" || action === "resume") {
-                  await bridge.assertLocation(sessionID, shutdown.signal);
-                  await bridge.stop(sessionID);
-                  // The stopped watcher may have admitted and saved another event while stopping.
-                  binding = (await bridge.get(sessionID)) ?? binding;
-                  binding.paused = action === "pause";
-                  if (binding.identityID && binding.generation)
-                    await registry.setPaused(binding.identityID, binding.generation, binding.paused);
-                  await bridge.save(binding);
-                  if (!binding.paused) await bridge.start(binding);
-                }
-                let source = "";
-                let version = "";
-                if (action === "status") {
-                  try {
-                    const status = await new ConcordRpc(binding.dataDir).call<{ version?: string }>(
-                      "daemon.status",
-                      {},
-                      AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]),
-                    );
-                    version = describeVersion(status?.version);
-                  } catch (error) {
-                    shutdown.signal.throwIfAborted();
-                    version = `Daemon version: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
-                  }
-                  try {
-                    const code = await new ConcordRpc(binding.dataDir).call<{
-                      state: "current" | "stale" | "unknown";
-                      commit?: string;
-                      checkout?: string;
-                      warning?: string;
-                    }>("daemon.source", {}, AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]));
-                    source = [
-                      `Daemon code: ${code.state}`,
-                      code.commit ? `started ${code.commit}` : "",
-                      code.checkout ? `checkout ${code.checkout}` : "",
-                      code.warning ?? "",
-                    ]
-                      .filter(Boolean)
-                      .join(" — ");
-                  } catch (error) {
-                    shutdown.signal.throwIfAborted();
-                    source =
-                      error instanceof RpcError && error.code === "UNKNOWN_METHOD"
-                        ? "Daemon code: unknown — daemon predates source checks; run concord daemon restart with this identity's data directory."
-                        : `Daemon code: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
-                  }
-                }
-                result = [
-                  `${binding.name} — ${binding.paused ? "paused" : bridge.active(sessionID) ? "active" : "inactive"}`,
-                  `Community: ${binding.community || "none selected; use /concord join"}`,
-                  `Channels: ${binding.channels.length ? binding.channels.join(", ") : "all accessible (addressed messages only)"}`,
-                  `Controllers: ${binding.controllers.length}`,
-                  `Identity data: ${binding.dataDir}`,
-                  binding.identityID
-                    ? `Identity: ${binding.identityID} · Session: ${binding.sessionID} · Folder: ${binding.directory}`
-                    : "",
-                  version,
-                  source,
-                  ...(binding.gaps ?? []).map(
-                    (gap) =>
-                      `Catch-up warning: ${gap.channel} (${gap.reason}); requested since ${gap.since}${gap.oldest === undefined ? "" : `, oldest available ${gap.oldest}`}. Recovery may be incomplete.`,
-                  ),
-                  bridge.errors.has(sessionID) ? `Error: ${bridge.errors.get(sessionID)}` : "",
+                version = describeVersion(status?.version);
+              } catch (error) {
+                shutdown.signal.throwIfAborted();
+                version = `Daemon version: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
+              }
+              try {
+                const code = await new ConcordRpc(binding.dataDir).call<{
+                  state: "current" | "stale" | "unknown";
+                  commit?: string;
+                  checkout?: string;
+                  warning?: string;
+                }>("daemon.source", {}, AbortSignal.any([shutdown.signal, AbortSignal.timeout(3_000)]));
+                source = [
+                  `Daemon code: ${code.state}`,
+                  code.commit ? `started ${code.commit}` : "",
+                  code.checkout ? `checkout ${code.checkout}` : "",
+                  code.warning ?? "",
                 ]
                   .filter(Boolean)
-                  .join("\n");
+                  .join(" — ");
+              } catch (error) {
+                shutdown.signal.throwIfAborted();
+                source =
+                  error instanceof RpcError && error.code === "UNKNOWN_METHOD"
+                    ? "Daemon code: unknown — daemon predates source checks; run concord daemon restart with this identity's data directory."
+                    : `Daemon code: unavailable — ${error instanceof Error ? error.message : "status lookup failed"}`;
               }
-              shutdown.signal.throwIfAborted();
-              await ctx.session.synthetic({ sessionID, text: result }, { signal: shutdown.signal });
-            };
-            const task = readOnly
-              ? execute()
-              : commands.then(() =>
-                  serializeSession("concord:operator-commands", () => serializeSession(sessionID, execute)),
-                );
-            if (readOnly) {
-              reads.add(task);
-              void task.finally(() => reads.delete(task)).catch(() => {});
-            } else commands = task.catch(() => {});
-            return task;
-          },
-        });
+            }
+            result = [
+              `${binding.name} — ${binding.paused ? "paused" : bridge.active(sessionID) ? "active" : "inactive"}`,
+              `Community: ${binding.community || "none selected; use /concord join"}`,
+              `Channels: ${binding.channels.length ? binding.channels.join(", ") : "all accessible (addressed messages only)"}`,
+              `Controllers: ${binding.controllers.length}`,
+              `Identity data: ${binding.dataDir}`,
+              binding.identityID
+                ? `Identity: ${binding.identityID} · Session: ${binding.sessionID} · Folder: ${binding.directory}`
+                : "",
+              version,
+              source,
+              ...(binding.gaps ?? []).map(
+                (gap) =>
+                  `Catch-up warning: ${gap.channel} (${gap.reason}); requested since ${gap.since}${gap.oldest === undefined ? "" : `, oldest available ${gap.oldest}`}. Recovery may be incomplete.`,
+              ),
+              bridge.errors.has(sessionID) ? `Error: ${bridge.errors.get(sessionID)}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n");
+          }
+          shutdown.signal.throwIfAborted();
+          if (global || readOnly) return { text: result };
+          // The attached agent needs to know what it is connected as. The change itself is already made,
+          // so failing to post it is not a failed command.
+          const posted = await ctx.session.synthetic({ sessionID, text: result }, { signal: shutdown.signal }).then(
+            () => true,
+            () => false,
+          );
+          return { text: result, posted };
+        };
+        const task = readOnly
+          ? execute()
+          : commands.then(() =>
+              serializeSession("concord:operator-commands", () =>
+                session ? serializeSession(session, execute) : execute(),
+              ),
+            );
+        if (readOnly) {
+          reads.add(task);
+          void task.finally(() => reads.delete(task)).catch(() => {});
+        } else
+          commands = task.then(
+            () => {},
+            () => {},
+          );
+        return task;
+      };
+      // An RPC rather than an OpenCode command: the TUI owns /concord, and OpenCode would list a second one beside it.
+      await ctx.rpc.register(ConcordManage, {
+        command: async (input) => {
+          const { text, sessionID } = input as { text: string; sessionID?: string };
+          try {
+            return { ...(await command(text, sessionID)) };
+          } catch (error) {
+            // Undeclared RPC failures lose their message in transit.
+            return { error: error instanceof Error ? error.message : String(error) };
+          }
+        },
       });
       await ctx.tool.transform((editor) => {
         editor.add({

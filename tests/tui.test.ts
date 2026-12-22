@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import "@opentui/solid/preload";
 import type { Context } from "@opencode/plugin/tui/context";
 import { words } from "../src/commands.ts";
-import { ConcordStatus, type StatusSnapshot } from "../src/status-rpc.ts";
+import { ConcordManage, ConcordStatus, type StatusSnapshot } from "../src/status-rpc.ts";
 
 const { picker, pollStatus, quoteArgument, Sidebar, message, default: plugin } = await import("../src/tui.tsx");
 const identity = { id: "id-1", label: "Agent", state: "available" };
 
 function fixture(states: StatusSnapshot[], choices: string[], prompts: string[] = []) {
-  const commands: { sessionID: string; name: string; text: string }[] = [];
+  const commands: { sessionID?: string; text: string }[] = [];
+  const menus: { title: string; value: unknown; disabled?: boolean }[][] = [];
   const confirmations: { message: string }[] = [];
   const requests: { input: unknown; options: { location: unknown; signal: AbortSignal } }[] = [];
   const titles: string[] = [];
@@ -22,6 +23,13 @@ function fixture(states: StatusSnapshot[], choices: string[], prompts: string[] 
     },
     client: {
       rpc: (definition: unknown) => {
+        if (definition === ConcordManage)
+          return {
+            command: async (input: (typeof commands)[number]) => {
+              commands.push(input);
+              return { text: "done" };
+            },
+          };
         expect(definition).toBe(ConcordStatus);
         return {
           snapshot: async (input: unknown, options: { location: unknown; signal: AbortSignal }) => {
@@ -30,18 +38,16 @@ function fixture(states: StatusSnapshot[], choices: string[], prompts: string[] 
           },
         };
       },
-      session: {
-        command: async (command: (typeof commands)[number]) => {
-          commands.push(command);
-        },
-      },
     },
     ui: {
       router: { current: () => ({ type: "session", sessionID }) },
       format: { path: (path: string) => path },
       toast: { show: () => {} },
       dialog: {
-        select: async () => choices.shift(),
+        select: async (options: { options: (typeof menus)[number] }) => {
+          menus.push(options.options);
+          return choices.shift();
+        },
         prompt: async (options: { title: string }) => {
           titles.push(options.title);
           return prompts.shift();
@@ -57,6 +63,7 @@ function fixture(states: StatusSnapshot[], choices: string[], prompts: string[] 
   return {
     ctx,
     commands,
+    menus,
     confirmations,
     requests,
     titles,
@@ -69,21 +76,62 @@ function fixture(states: StatusSnapshot[], choices: string[], prompts: string[] 
   };
 }
 
-test("creating from the home screen opens a session before provisioning", async () => {
-  const f = fixture([{ identities: [] }], ["@create"], ["Builder"]);
-  let route: ReturnType<Context["ui"]["router"]["current"]> = { type: "home" };
-  f.ctx.ui.router.current = () => route;
-  f.ctx.ui.router.navigate = (destination) => {
-    route = destination as typeof route;
-  };
-  const locations: unknown[] = [];
-  f.ctx.client.session.create = async (input) => {
-    locations.push(input?.location);
-    return { id: "ses_created" } as Awaited<ReturnType<typeof f.ctx.client.session.create>>;
-  };
+test("the home screen creates and deletes identities without opening a session", async () => {
+  const attached = { ...identity, sessionID: "ses_owner", title: "Owner" };
+  const f = fixture([{ identities: [attached] }], ["@create", identity.id, "delete"], ["Builder", "Agent"]);
+  f.ctx.ui.router.current = () => ({ type: "home" });
   await picker(f.ctx);
-  expect(locations).toEqual([{ directory: "/fallback" }]);
-  expect(f.commands).toEqual([{ sessionID: "ses_created", name: "concord", text: 'identity "create" "Builder"' }]);
+  expect(f.commands).toEqual([
+    { text: 'identity "create" "Builder"' },
+    { text: 'identity "delete" "id-1" "--confirm" "Agent" "--from" "ses_owner"' },
+  ]);
+  expect(f.confirmations[0]!.message).toContain("Owner (ses_owner)");
+  expect(f.confirmations[0]!.message).toContain("cannot be recovered");
+});
+
+test("delete sends nothing when declined, cancelled, or mistyped", async () => {
+  const declined = fixture([{ identities: [identity] }], [identity.id, "delete"], ["Agent"]);
+  declined.cancelTransfer();
+  await picker(declined.ctx);
+  const cancelled = fixture([{ identities: [identity] }], [identity.id, "delete"]);
+  await picker(cancelled.ctx);
+  const mistyped = fixture([{ identities: [identity] }], [identity.id, "delete"], ["agent"]);
+  await expect(picker(mistyped.ctx)).rejects.toThrow("Nothing was deleted");
+  for (const f of [declined, cancelled, mistyped]) expect(f.commands).toEqual([]);
+});
+
+test("menus offer only the releases that work for the identity's state", async () => {
+  const actions = async (state: object) => {
+    const f = fixture([{ identities: [{ ...identity, ...state }] }], [identity.id]);
+    await picker(f.ctx);
+    return f.menus[1]!.filter((option) => !option.disabled).map((option) => option.value);
+  };
+  expect(await actions({ sessionID: "ses_other" })).toEqual([
+    "status",
+    "rename",
+    "transfer",
+    "detach",
+    "forget",
+    "delete",
+  ]);
+  expect(await actions({ sessionID: "ses_other", keyMissing: true })).not.toContain("transfer");
+  expect(await actions({ sessionID: "ses_target", state: "moved; transfer required" })).toEqual([
+    "status",
+    "rename",
+    "transfer",
+    "disconnect",
+    "forget",
+    "delete",
+  ]);
+});
+
+test("a failed command surfaces its message", async () => {
+  const f = fixture([{ identities: [identity] }], [identity.id, "forget"]);
+  f.ctx.client.rpc = ((definition: unknown) =>
+    definition === ConcordManage
+      ? { command: async () => ({ error: "in use" }) }
+      : { snapshot: async () => ({ identities: [identity] }) }) as unknown as typeof f.ctx.client.rpc;
+  await expect(picker(f.ctx)).rejects.toThrow("in use");
 });
 
 test("RPC dotted ID accepted and command arguments round-trip without expansion", () => {
@@ -99,7 +147,6 @@ test("create uses human command text and snapshot selects the session location",
   expect(f.requests[0]!.options.location).toEqual({ directory: "/owner" });
   expect(words(f.commands[0]!.text)).toEqual(["identity", "create", 'A "quoted" \\ label']);
   expect(f.commands[0]!.text.startsWith("identity ")).toBe(true);
-  expect(f.commands[0]!.name).toBe("concord");
 });
 
 test("session switching while dialog is open prevents mutation", async () => {
@@ -198,7 +245,7 @@ test("/concord opens picker without arguments and forwards raw human arguments o
   expect(f.requests).toHaveLength(1);
   const text = 'join "Team Space"';
   await command.run(text);
-  expect(f.commands).toEqual([{ sessionID: "ses_target", name: "concord", text }]);
+  expect(f.commands).toEqual([{ sessionID: "ses_target", text }]);
   f.ctx.ui.router.current = () => ({ type: "home" });
   const alerts: string[] = [];
   f.ctx.ui.dialog.alert = async (options) => {

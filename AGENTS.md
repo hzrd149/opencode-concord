@@ -22,10 +22,14 @@
   an existing directory. Keep signer secrets out of plugin storage and logs.
 - `proper-lockfile` leases elect one active plugin controller per identity, not one daemon. Pause/unload releases the
   lease; disconnect preserves membership and keys. Do not stop externally shared daemons during plugin cleanup.
+  Only an operator's confirmed identity deletion stops a daemon and destroys keys (`src/identity-data.ts`); keep its
+  directory checks strict, remove the registry entry last, and never expose it as an agent tool.
 - In `src/bridge.ts`, persist reply routing before prompt admission and advance cursors afterward; retain deterministic
   prompt IDs for retry deduplication. After stopping a watcher, reload its binding before saving pause/resume changes.
 - Preserve the distinction between operator steering and queued discussion. Current controllers are exact hex pubkeys;
   nicknames and community membership do not grant control.
+- The TUI alone registers `/concord` and sends it over the `concord.manage` RPC. OpenCode lists same-named TUI and server
+  commands separately, so do not also add a server command.
 - Slash commands use human-readable flags, never JSON. Operator keys and identity paths belong in plugin options;
   relative paths resolve against the OpenCode location, not the background service's working directory.
 

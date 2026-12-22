@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Plugin } from "@opencode/plugin";
 import { claimIdentity, startDaemon } from "./backend.ts";
+import { hasSigner } from "./identity-data.ts";
 import { ConcordRpc } from "./rpc.ts";
 import type { IdentityRegistry } from "./registry.ts";
 import { serializeSession } from "./runtime.ts";
@@ -262,6 +263,27 @@ export class Bridge {
     await this.stop(sessionID);
     if (binding.identityID && binding.generation && this.registry)
       await this.registry.detach(binding.identityID, binding.generation);
+    await this.purge(sessionID);
+    this.errors.delete(sessionID);
+  }
+
+  /** Remove stored bindings of a released identity, whichever location saved them. */
+  async purgeIdentity(identityID: string, generation?: string): Promise<void> {
+    const sessions: string[] = [];
+    let after: string | undefined;
+    do {
+      const page = await this.ctx.storage.scan({ prefix: "binding/", after, limit: 100 });
+      for (const entry of page.entries) {
+        const binding = entry.value as unknown as Binding;
+        if (binding.identityID === identityID && (!generation || binding.generation === generation))
+          sessions.push(binding.sessionID);
+      }
+      after = page.next;
+    } while (after);
+    for (const sessionID of sessions) await this.purge(sessionID);
+  }
+
+  private async purge(sessionID: string): Promise<void> {
     await this.ctx.storage.remove(key(sessionID));
     let after: string | undefined;
     do {
@@ -269,7 +291,6 @@ export class Bridge {
       for (const entry of page.entries) await this.ctx.storage.remove(entry.key);
       after = page.next;
     } while (after);
-    this.errors.delete(sessionID);
   }
 
   private async run(binding: Binding, abort: AbortController, release: () => Promise<void>): Promise<void> {
@@ -283,6 +304,9 @@ export class Bridge {
             abort.abort();
             break;
           }
+          // Starting a daemon without its key would leave an identity that looks active but cannot sign.
+          if (!(await hasSigner(binding.dataDir)))
+            throw new Error("This identity's key is missing from its data directory.");
           await startDaemon(this.binary, binding.dataDir, abort.signal);
           abort.signal.throwIfAborted();
           await this.assertLocation(binding.sessionID, abort.signal);
@@ -291,7 +315,7 @@ export class Bridge {
           if (binding.identityID && this.registry) {
             const status = await rpc.call<{ pubkey?: string }>("signer.status", {}, abort.signal);
             const identity = await this.registry
-              .register({ dataDir: binding.dataDir, label: binding.name, pubkey: status.pubkey })
+              .confirmSigner(binding.identityID, status.pubkey)
               .catch((error: unknown) => {
                 if (error instanceof Error && error.message === "Identity pubkey mismatch")
                   throw new Error(

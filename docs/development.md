@@ -33,9 +33,10 @@ Keep machine-specific configuration and identity data untracked. Run `/reload` a
 
 ## Layout
 
-- `src/index.ts`: server commands and tools.
-- `src/tui.tsx`, `src/status-rpc.ts`: identity manager, sidebar, and status contract.
+- `src/index.ts`: operator commands (over RPC) and agent tools.
+- `src/tui.tsx`, `src/status-rpc.ts`: identity manager, sidebar, and RPC contracts.
 - `src/identity-manager.ts`, `src/registry.ts`, `src/runtime.ts`: assignments and cross-location coordination.
+- `src/identity-data.ts`: checked deletion of identity directories.
 - `src/bridge.ts`, `src/community.ts`: watches, delivery, routing, and joining.
 - `src/backend.ts`, `src/rpc.ts`: daemon bootstrap, leases, and socket RPC.
 - `src/owners.ts`: owner public-key validation.
