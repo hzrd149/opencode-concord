@@ -2,6 +2,7 @@
   "name": "opencode-concord",
   "version": "0.2.0",
   "type": "module",
+  "packageManager": "bun@1.4.5",
   "description": "Connect OpenCode sessions to Concord communities.",
   "license": "MIT",
   "author": "hzrd149",
